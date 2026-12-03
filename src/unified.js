@@ -2,11 +2,7 @@
 
 const path = require("node:path");
 const { normalizePathname } = require("./detector.js");
-const { createProxySnareMiddleware, createProxySnareServer, injectGuardIntoHtml, stripScriptBySrc } = require("./middleware.js");
-
-function escapeHtmlAttr(s) {
-  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
+const { createProxySnareMiddleware, createProxySnareServer, injectGuardIntoHtml, stripScriptBySrc, escapeHtmlAttr } = require("./middleware.js");
 
 function loadVeilBreakModule(customMod) {
   if (customMod && typeof customMod.createVeilBreakMiddleware === "function") {
@@ -47,12 +43,12 @@ function initUnifiedParts(options = {}) {
     mode,
     basePath: vbBasePath,
     protectedPaths,
-    trustProxy: options.trustProxy,
-    bindIp: options.bindIp,
+    ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
+    ...(options.bindIp !== undefined ? { bindIp: options.bindIp } : {}),
     // Only forward external store to VeilBreak when standalone VeilBreak /ticket routes are explicitly enabled
     // (unified playground authenticates via /__proxysnare/handshake and does not require VeilBreak ticket deletion primitives).
     ...(enableTickets && options.store ? { store: options.store } : {}),
-    exposeDebugHeaders: options.exposeDebugHeaders,
+    ...(options.exposeDebugHeaders !== undefined ? { exposeDebugHeaders: options.exposeDebugHeaders } : {}),
     ...(options.blockAiCrawlers !== undefined ? { blockAiCrawlers: options.blockAiCrawlers } : {}),
     ...(options.antiCdp !== undefined ? { antiCdp: options.antiCdp } : {}),
     ...(vbAllowDevTools !== undefined ? { allowDevTools: vbAllowDevTools } : {}),
@@ -111,7 +107,7 @@ function initUnifiedParts(options = {}) {
               embedded: true,
               _shareBaseRealm: true,
               includeTicketPow: false,
-              userGestureWindowMs: options.userGestureWindowMs,
+              ...(options.userGestureWindowMs !== undefined ? { userGestureWindowMs: options.userGestureWindowMs } : {}),
               allowBlockPageOverridePath: enablePlayground ? `${vbBasePath}/playground` : "",
             })
           : vbMiddleware.gateJs)
@@ -194,6 +190,7 @@ function initUnifiedParts(options = {}) {
           (req.method === "HEAD" && pathname !== `${vbBasePath}/ticket`) ||
           (req.method === "POST" && pathname === `${vbBasePath}/ticket`))
       ) {
+        if (typeof vbMiddleware._setPrePath === "function") vbMiddleware._setPrePath(req, pathname);
         return vbMiddleware(req, res, next);
       }
       // Cache normalized pathname in psRef's WeakMap so psMiddleware never normalizes this URL twice (zero IncomingMessage mutation!)

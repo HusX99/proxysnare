@@ -31,6 +31,8 @@ export interface ProxySnareSessionSnapshot {
   ip: string;
   origin: string;
   exp: number;
+  journalSteps?: number;
+  journalExhausted?: boolean;
 }
 
 export interface ProxySnareTrustedProxies {
@@ -43,6 +45,15 @@ export interface ProxySnareBootChallenge {
   challenge: string;
   difficulty: number;
   exp: number;
+}
+
+export interface ProxySnareHeaderInfo {
+  map: Record<string, string | undefined>;
+  proxyLeaks: readonly string[];
+  overrideUrls: readonly string[];
+  overrideExcessive: boolean;
+  hasCrawlerPrefix: boolean;
+  hasAnyPsHeader: boolean;
 }
 
 export interface ProxySnareEngineOptions {
@@ -127,11 +138,14 @@ export interface ProxySnareEngine {
   sessionTtlMs: number;
   nonceTtlMs: number;
   bootTokenTtlMs: number;
+  maxSessions: number;
   userGestureWindowMs: number;
   serverVerifyPubB64: string;
   protectedPaths: Array<string | RegExp>;
   trustedProxies: ProxySnareTrustedProxies;
   isPathProtected(pathname: string): boolean;
+  inspectPathProtection(rawUrl: string, preCleanPath?: string | null): { protected: boolean; cands: string[] | null };
+  hasProtectedOverrideHeader(headers?: Record<string, string | string[] | undefined>): boolean;
   allowHandshake(ip: string, now?: number): boolean;
   allowBoot(ip: string, now?: number): boolean;
   allowHtmlBoot(ip: string, now?: number): boolean;
@@ -161,17 +175,18 @@ export interface ProxySnareEngine {
     hsBind?: string | undefined;
     serverSigB64?: string | undefined;
   }): boolean;
-  signRequest(opts: {
-    sessionKeyHex: string;
-    method: string;
-    pathWithQuery: string;
-    body?: Buffer | string;
-    seq: number | string;
-    ts: number | string;
-    nonce: string;
-    canary: string;
-    ctx?: string;
-  }): string;
+  signRequest(
+    opts: {
+      method: string;
+      pathWithQuery: string;
+      body?: Buffer | string;
+      seq: number | string;
+      ts: number | string;
+      nonce: string;
+      canary: string;
+      ctx?: string;
+    } & ({ sessionKeyBuf: Buffer; sessionKeyHex?: string } | { sessionKeyHex: string; sessionKeyBuf?: Buffer | null })
+  ): string;
   inspectRequest(opts: {
     method?: string;
     url?: string;
@@ -183,11 +198,24 @@ export interface ProxySnareEngine {
     rawHeaderNames?: string[] | null;
     rawHeaders?: string[] | null;
     fromTrustedProxy?: boolean;
+    getFromTrustedProxy?: (() => boolean) | null;
+    isTrustworthyOrigin?: boolean;
+    getIsTrustworthyOrigin?: (() => boolean) | null;
     precheckedProtected?: boolean | null;
     precomputedOverrideProtected?: boolean | null;
     precomputedPathname?: string | null;
+    precomputedPathCands?: string[] | null;
+    precomputedNormIp?: string | null;
+    getNormIp?: (() => string) | null;
+    precomputedHdrInfo?: ProxySnareHeaderInfo | null;
+    bodySkipped?: boolean;
+    /** Middleware control: return pending session transition internally without mutating local session before durable store commit. */
+    deferSessionAdvance?: boolean;
+    /** Middleware control: defer `onDetect` emission until durable store checks finish. */
+    deferTelemetry?: boolean;
   }): ProxySnareVerdict;
   hasActiveSession(sid: string, now?: number): boolean;
+  precheckSessionHeaders(hdrInfo?: ProxySnareHeaderInfo | null, now?: number): { pen: number; hasLiveCanaryNonce: boolean };
   exportSessionRecord(sid: string): ProxySnareSessionSnapshot | null;
   importSessionRecord(snap: ProxySnareSessionSnapshot): boolean;
   serializeProtectedPathsForClient(): Array<string | { regex: string; flags: string }>;
@@ -198,14 +226,40 @@ export interface ProxySnareEngine {
   ): string;
 }
 
+export interface EvaluatePreBodyMinScoreOptions {
+  mode: NormalizedProxySnareMode;
+  blockAiCrawlers?: boolean;
+  blockAutomationOnAllRoutes?: boolean;
+  hasSession?: ((sid: string, now?: number) => boolean) | null;
+  isProtected?: boolean;
+  overrideProtected?: boolean;
+  method?: string;
+  rawHeaders?: string[] | null;
+  skipOverrides?: boolean;
+  now?: number;
+}
+
 export const PROXY_LEAK_HEADERS: readonly string[];
+export const CLEAN_ASCII_PATH_RE: RegExp;
 export { normalizeMode, resolvePreset } from "./presets.js";
 export function normalizePathname(rawUrl: string): string;
 export function stripSchemeAndAuthority(rawUrl: string): string;
 export function normalizeHostDefaultPort(hostRaw: string, protocol?: string): string;
 export function parseHttpOriginHost(originRaw: string): string;
+export function parseBrowserMajorChrome(ua?: string): number;
+export function parseBrowserMajorFirefox(ua?: string): number;
 export function isCliOrProxyUa(ua: string, secChUa?: string): boolean;
 export function isAiCrawlerRequest(headers?: Record<string, string | string[] | undefined>): boolean;
+export function countDuplicateSensitiveHeaders(
+  rawHeaders?: string[] | null,
+  rawHeaderNames?: string[] | null,
+  rawHeaderLines?: string[] | null
+): { hostCount: number; clCount: number; hasDupPs: boolean };
+export function hasValidPsProofSyntax(headers?: Record<string, string | string[] | undefined>): boolean;
+export function evaluatePreBodyMinScore(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  opts: EvaluatePreBodyMinScoreOptions
+): { hdrInfo: ProxySnareHeaderInfo; guaranteed: number };
 export function verifyPowSolution(prefix: string, challenge: string, powNonce: string, difficulty: number): boolean;
 export function solvePowChallenge(prefix: string, challenge: string, difficulty: number): string;
 export function sha256Hex(input: Buffer | string): string;

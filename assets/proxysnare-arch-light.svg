@@ -70,7 +70,7 @@
     <rect x="360" y="110" width="24" height="19" rx="5" fill="#E0F2FE" stroke="#93C5FD" stroke-width="0.9"/>
     <text class="mono step-num" x="372" y="123">02</text>
     <text class="sans actor-hdr" x="394" y="124">ProxySnare Shield</text>
-    <text class="sans muted" x="360" y="148">Reverse Proxy · Node Middleware · Python</text>
+    <text class="sans muted" x="360" y="148">Reverse Proxy · Node Middleware · Unified</text>
 
     <rect x="686" y="94" width="272" height="72" rx="10" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.15"/>
     <rect x="702" y="110" width="24" height="19" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="0.9"/>

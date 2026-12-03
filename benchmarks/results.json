@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "timestamp": "2026-11-25T16:18:10.077Z",
   "nodeVersion": "v22.23.2",
   "methodology": "Real local TCP/HTTP keep-alive sockets; 400-request global pre-warmup + 100 warmup + 300 measured sequential POSTs interleaved across 3 rounds per defense (no client HMAC billed to non-HMAC baselines; ProxySnare uses full PS_ECDH_V2 + PoW handshake); 2 genuine browser requests + 6 live attack scenarios (Unique Flood uses 75 unique fresh requests, not nonce replays).",

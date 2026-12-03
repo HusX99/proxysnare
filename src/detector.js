@@ -475,6 +475,11 @@ function stripSchemeAndAuthority(rawUrl) {
   return s;
 }
 
+function stripMatrixParam(seg) {
+  const sc = seg.indexOf(";");
+  return sc >= 0 ? seg.slice(0, sc) : seg;
+}
+
 function cleanPathNoCollapse(rawPath) {
   let s = String(rawPath || "/").replace(/\\/g, "/");
   const nul = s.indexOf("\0");
@@ -482,10 +487,10 @@ function cleanPathNoCollapse(rawPath) {
   if (!s.startsWith("/")) s = "/" + s;
   s = s
     .split("/")
-    .map((seg) => seg.split(";")[0])
+    .map(stripMatrixParam)
     .join("/")
     .replace(/\/+/g, "/");
-  if (s.length > 1) s = s.replace(/\/+$/, "");
+  if (s.length > 1 && s.endsWith("/")) s = s.slice(0, -1);
   return s || "/";
 }
 
@@ -509,13 +514,13 @@ function trimSegmentNoise(normPath) {
     .join("/")
     .replace(/\/+/g, "/");
   if (!s.startsWith("/")) s = "/" + s;
-  if (s.length > 1) s = s.replace(/\/+$/, "");
+  if (s.length > 1 && s.endsWith("/")) s = s.slice(0, -1);
   return s || "/";
 }
 
 // Strictly linear DFA allowing internal dots (e.g. /api/v1.2/users, /app.bundle.js) while routing '.', '..', '.x', 'x.', '%', ';', '#', '\', '//' to slow path
 const CLEAN_ASCII_PATH_RE =
-  /^\/(?:[A-Za-z0-9_~:@!$&'()*+,=-]+(?:\.[A-Za-z0-9_~:@!$&'()*+,=-]+)*(?:\/[A-Za-z0-9_~:@!$&'()*+,=-]+(?:\.[A-Za-z0-9_~:@!$&'()*+,=-]+)*)*)?\/?$/;
+  /^\/(?:[A-Za-z0-9_~:@!$&'()*+,=-]+(?:\.[A-Za-z0-9_~:@!$&'()*+,=-]+)*(?:\/[A-Za-z0-9_~:@!$&'()*+,=-]+(?:\.[A-Za-z0-9_~:@!$&'()*+,=-]+)*)*\/?)?$/;
 
 function decodePercent2(s) {
   let out = s;
@@ -532,11 +537,11 @@ function normalizeDecodedPathname(decodedNoQuery) {
   if (!s.startsWith("/")) s = "/" + s;
   s = s
     .split("/")
-    .map((seg) => seg.split(";")[0])
+    .map(stripMatrixParam)
     .join("/");
   s = path.posix.normalize(s);
   if (!s.startsWith("/")) s = "/" + s;
-  if (s.length > 1) s = s.replace(/\/+$/, "");
+  if (s.length > 1 && s.endsWith("/")) s = s.slice(0, -1);
   s = s.replace(/\?/g, "%3F");
   return s;
 }
@@ -1250,11 +1255,35 @@ function createProxySnareEngine(options = {}) {
 
   let hasImportedSessions = false;
   let lastFullSessionSweepMs = 0;
+  const exhaustedSessionIds = new Set();
+
+  function setSessionRecord(sid, rec) {
+    sessions.set(sid, rec);
+    if (rec && rec.journalExhausted) exhaustedSessionIds.add(sid);
+    else exhaustedSessionIds.delete(sid);
+  }
+
+  function deleteSessionRecord(sid) {
+    sessions.delete(sid);
+    exhaustedSessionIds.delete(sid);
+  }
+
+  function reclaimExhaustedSessions() {
+    if (exhaustedSessionIds.size === 0) return;
+    for (const k of exhaustedSessionIds) {
+      exhaustedSessionIds.delete(k);
+      const v = sessions.get(k);
+      if (v && v.journalExhausted) {
+        sessions.delete(k);
+        if (sessions.size < maxSessions) break;
+      }
+    }
+  }
 
   function sweepExpiredSessions(now) {
     lastFullSessionSweepMs = now;
     for (const [k, v] of sessions) {
-      if (v.exp <= now) sessions.delete(k);
+      if (v.exp <= now) deleteSessionRecord(k);
     }
   }
 
@@ -1262,12 +1291,17 @@ function createProxySnareEngine(options = {}) {
     const now = Date.now();
     if (sessions.size >= maxSessions) {
       for (const [k, v] of sessions) {
-        if (v.exp <= now) sessions.delete(k);
+        if (v.exp <= now) deleteSessionRecord(k);
         else break;
       }
       // Throttled fallback full sweep ONLY when importSessionRecord has inserted out-of-order TTLs
       if (sessions.size >= maxSessions && hasImportedSessions && now - lastFullSessionSweepMs >= 5_000) {
         sweepExpiredSessions(now);
+      }
+      // O(1) amortized reclamation of locally cached journal-exhausted sessions (tracked in exhaustedSessionIds
+      // so capacity rejection never scans all live sessions).
+      if (sessions.size >= maxSessions) {
+        reclaimExhaustedSessions();
       }
       if (sessions.size >= maxSessions) {
         return null;
@@ -1343,7 +1377,7 @@ function createProxySnareEngine(options = {}) {
       origin: String(origin || "").trim().toLowerCase(),
       exp: now + sessionTtlMs,
     };
-    sessions.set(sessionId, record);
+    setSessionRecord(sessionId, record);
 
     const baseResponse = {
       sessionId,
@@ -1411,6 +1445,8 @@ function createProxySnareEngine(options = {}) {
     rawHeaders = null,
     fromTrustedProxy = false,
     getFromTrustedProxy = null,
+    isTrustworthyOrigin = true,
+    getIsTrustworthyOrigin = null,
     precheckedProtected = null,
     precomputedOverrideProtected = null,
     precomputedPathname = null,
@@ -1419,6 +1455,8 @@ function createProxySnareEngine(options = {}) {
     getNormIp = null,
     precomputedHdrInfo = null,
     bodySkipped = false,
+    deferSessionAdvance = false,
+    deferTelemetry = false,
   }) {
     if (mode === "off") {
       return {
@@ -1450,6 +1488,11 @@ function createProxySnareEngine(options = {}) {
     const isFromTrustedProxy = () => {
       if (_trustedProxyCache === null) _trustedProxyCache = Boolean(getFromTrustedProxy());
       return _trustedProxyCache;
+    };
+    let _trustworthyOriginCache = typeof getIsTrustworthyOrigin === "function" ? null : Boolean(isTrustworthyOrigin);
+    const resolveTrustworthyOrigin = () => {
+      if (_trustworthyOriginCache === null) _trustworthyOriginCache = Boolean(getIsTrustworthyOrigin());
+      return _trustworthyOriginCache;
     };
     const reasons = [];
     let score = 0;
@@ -1559,7 +1602,7 @@ function createProxySnareEngine(options = {}) {
     if (upperMethod === "OPTIONS" && Boolean((h["access-control-request-method"] || "").trim())) {
       const hostHdr = normalizeHostDefaultPort(h["host"] || "");
       const xfhFirst = isFromTrustedProxy()
-        ? normalizeHostDefaultPort(String(h["x-forwarded-host"] || "").split(",")[0] || "")
+        ? normalizeHostDefaultPort(String(h["x-forwarded-host"] || "").split(",", 1)[0] || "")
         : "";
       const originHost = parseHttpOriginHost(originHdr);
       const isSameOriginPreflight = Boolean(
@@ -1577,7 +1620,9 @@ function createProxySnareEngine(options = {}) {
         !hdrInfo.hasAnyPsHeader &&
         !cliUa &&
         !isAiCrawler &&
-        (!claimsModernBrowser || (secFetchMode === "cors" && (conn !== "close" || isFromTrustedProxy())));
+        (!claimsModernBrowser ||
+          (((!resolveTrustworthyOrigin() && !secFetchMode && !secFetchSite) || secFetchMode === "cors") &&
+            (mode === "balanced" || conn !== "close" || isFromTrustedProxy())));
 
       if (isCorsPreflight) {
         const blocked = mode !== "monitor" && score >= threshold;
@@ -1593,7 +1638,7 @@ function createProxySnareEngine(options = {}) {
           rehandshakeRecommended: false,
           redirectGetHint: false,
         };
-        if ((blocked || score > 0) && onDetect) {
+        if (!deferTelemetry && (blocked || score > 0) && onDetect) {
           try { onDetect({ ...preRes, ip: resolveNormIp(), method: upperMethod, path: pathname, sessionId: null }); } catch {}
         }
         return preRes;
@@ -1640,6 +1685,7 @@ function createProxySnareEngine(options = {}) {
     let rehandshakeRecommended = false;
     let redirectGetHint = false;
     let nonceBurned = false;
+    let pendingAdvance = null;
     const hasAnyPsHeader = hdrInfo.hasAnyPsHeader;
     let psSid = "";
 
@@ -1836,18 +1882,38 @@ function createProxySnareEngine(options = {}) {
           if (proofValid) {
             if (prevNonceExp !== undefined) usedNonces.delete(nonceKey);
             usedNonces.set(nonceKey, now + nonceTtlMs);
-            nonceBurned = true;
+            if (!prevNonceUsed) nonceBurned = true;
           }
           const validAdvance =
             proofValid &&
+            !prevNonceUsed &&
             Number.isSafeInteger(seq) &&
             seq > sess.lastSeq &&
             canaryOk;
           if (validAdvance && (score < threshold || mode === "monitor")) {
-            sess.lastSeq = seq;
-            sess.canary = mintCanary();
-            nextCanary = sess.canary;
+            nextCanary = mintCanary();
             canaryAck = `${sess.sessionId.slice(0, 8)}:${seq}`;
+            if (deferSessionAdvance) {
+              pendingAdvance = {
+                sessionId: sess.sessionId,
+                keyB64: sess.keyBuf.toString("base64"),
+                lastSeq: seq,
+                canary: nextCanary,
+                ua: typeof sess.ua === "string" ? sess.ua : undefined,
+                uaHash: sess.uaHash,
+                ip: sess.ip,
+                origin: sess.origin,
+                exp: sess.exp,
+                ...(sess.journalSteps ? { journalSteps: sess.journalSteps } : {}),
+              };
+              Object.defineProperty(pendingAdvance, "_expectedPrev", {
+                value: { lastSeq: sess.lastSeq, canary: sess.canary, journalSteps: sess.journalSteps || 0 },
+                enumerable: false,
+              });
+            } else {
+              sess.lastSeq = seq;
+              sess.canary = nextCanary;
+            }
           }
         }
       }
@@ -1890,7 +1956,8 @@ function createProxySnareEngine(options = {}) {
       redirectGetHint,
     };
     Object.defineProperty(result, "_nonceBurned", { value: nonceBurned });
-    if ((blocked || score > 0) && onDetect) {
+    Object.defineProperty(result, "_pendingAdvance", { value: pendingAdvance });
+    if (!deferTelemetry && (blocked || score > 0) && onDetect) {
       try {
         onDetect({ ...result, ip: resolveNormIp(), method: upperMethod, path: pathname, sessionId: psSid || null });
       } catch {
@@ -1913,6 +1980,8 @@ function createProxySnareEngine(options = {}) {
       ip: rec.ip,
       origin: rec.origin,
       exp: rec.exp,
+      ...(rec.journalSteps ? { journalSteps: rec.journalSteps } : {}),
+      ...(rec.journalExhausted ? { journalExhausted: true } : {}),
     };
   }
 
@@ -1924,20 +1993,23 @@ function createProxySnareEngine(options = {}) {
     if (keyBuf.length !== 32) return false;
     hasImportedSessions = true;
     // Delete existing entry first so re-insertion refreshes LRU tail order and enforces maxSessions bound in O(1) amortized!
-    sessions.delete(snap.sessionId);
+    deleteSessionRecord(snap.sessionId);
     if (sessions.size >= maxSessions) {
       if (now - lastFullSessionSweepMs >= 5_000) {
         sweepExpiredSessions(now);
       }
       if (sessions.size >= maxSessions) {
+        reclaimExhaustedSessions();
+      }
+      if (sessions.size >= maxSessions) {
         const target = Math.floor(maxSessions * 0.85);
         for (const k of sessions.keys()) {
-          sessions.delete(k);
+          deleteSessionRecord(k);
           if (sessions.size <= target) break;
         }
       }
     }
-    sessions.set(snap.sessionId, {
+    setSessionRecord(snap.sessionId, {
       sessionId: snap.sessionId,
       keyBuf,
       lastSeq: Number(snap.lastSeq || 0),
@@ -1947,11 +2019,13 @@ function createProxySnareEngine(options = {}) {
       ip: String(snap.ip || ""),
       origin: String(snap.origin || ""),
       exp: snap.exp,
+      journalSteps: Number.isSafeInteger(snap.journalSteps) && snap.journalSteps > 0 ? snap.journalSteps : 0,
+      journalExhausted: Boolean(snap.journalExhausted),
     });
     return true;
   }
 
-  return {
+  const engineApi = {
     mode,
     preset,
     threshold,
@@ -1973,6 +2047,7 @@ function createProxySnareEngine(options = {}) {
     sessionTtlMs,
     nonceTtlMs,
     bootTokenTtlMs,
+    maxSessions,
     userGestureWindowMs,
     serverVerifyPubB64: signingKeys.publicKeyRawB64,
     protectedPaths,
@@ -2051,6 +2126,42 @@ function createProxySnareEngine(options = {}) {
     extractClientIp: (req, expressTrustsProxy = null, precheckedTrustedProxy = null) =>
       extractClientIp(req, trustedProxies, expressTrustsProxy, precheckedTrustedProxy),
   };
+  Object.defineProperty(engineApi, "_deleteLocalSessionRecord", {
+    value: (sid, expectedKeyB64 = null) => {
+      const cur = sessions.get(sid);
+      if (!cur) return false;
+      const curKeyB64 = cur.keyBuf ? cur.keyBuf.toString("base64") : cur.keyB64;
+      if (expectedKeyB64 !== null && curKeyB64 !== expectedKeyB64) return false;
+      deleteSessionRecord(sid);
+      return true;
+    },
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+  Object.defineProperty(engineApi, "_listLocalSessionIds", {
+    value: (limit = 64, offset = 0) => {
+      const total = sessions.size;
+      if (total === 0 || limit <= 0) return [];
+      const want = Math.min(limit, total);
+      const start = ((Math.trunc(Number(offset) || 0) % total) + total) % total;
+      const out = [];
+      let idx = 0;
+      for (const k of sessions.keys()) {
+        if (idx >= start) {
+          out.push(k);
+          if (out.length >= want) return out;
+        }
+        idx += 1;
+      }
+      for (const k of sessions.keys()) {
+        out.push(k);
+        if (out.length >= want) break;
+      }
+      return out;
+    },
+  });
+  return engineApi;
 }
 
 function evaluatePreBodyMinScore(

@@ -2,13 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
-    name: Node ${{ matrix.node }} + Python ${{ matrix.python }}
+    name: Node ${{ matrix.node }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -17,70 +21,188 @@ jobs:
       fail-fast: false
       matrix:
         node: ["20", "22"]
-        python: ["3.10", "3.12"]
 
     steps:
       - uses: actions/checkout@v4
         with:
           path: proxysnare
 
+      - name: Resolve matching veilbreak ref
+        id: vb_ref
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          CAND_REF: ${{ github.head_ref || github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout sibling veilbreak for unified shield integration tests
         uses: actions/checkout@v4
         with:
-          repository: HusX99/veilbreak
+          repository: ${{ github.repository_owner }}/veilbreak
+          ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
-
-      - name: Checkout sibling veilbreak repo for unified integration tests
-        run: |
-          rm -rf ../veilbreak
-          git clone --depth 1 https://github.com/HusX99/veilbreak.git ../veilbreak
 
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-
-      - name: Run Node.js + Python parity test suite
+      - name: Run Node.js test suite
         run: npm test
 
-      - name: Verify CLI help and NL dry-run
+      - name: Verify CLI help, NL dry-run, bundle/snippet, and standalone release build
         run: |
           node bin/proxysnare.js --help >/dev/null
           node bin/proxysnare.js protect --help >/dev/null
           node bin/proxysnare.js explain "block caido and burp repeater on http://localhost:3000 on port 8080" --json >/dev/null
+          node bin/proxysnare.js bundle --sri >/dev/null
+          node bin/proxysnare.js snippet --unified >/dev/null
+          npm run build:release >/dev/null
+          ./dist/proxysnare-cli.cjs --help >/dev/null
+          (cd dist && sha256sum -c SHA256SUMS.txt >/dev/null)
 
       - name: Verify TypeScript declarations (root + subpath exports)
         run: |
           npm install --no-save typescript @types/node
           trap 'rm -f .ci_typecheck.mts' EXIT
           cat <<'EOF' > .ci_typecheck.mts
-          import * as root from "./src/index.js";
-          import type { ProxySnareNaturalLanguagePlan } from "./src/nl.js";
-          import { createProxySnareEngine } from "./src/detector.js";
-          import { createProxySnareMiddleware, createProxySnareServer } from "./src/middleware.js";
-          import { buildBrowserGuardScript } from "./src/browser-guard.js";
-          import { resolvePreset } from "./src/presets.js";
-          import { createUnifiedMiddleware, createUnifiedShield } from "./src/unified.js";
+          import * as root from "proxysnare";
+          import type { ProxySnareNaturalLanguagePlan } from "proxysnare/nl";
+          import {
+            CLEAN_ASCII_PATH_RE,
+            countDuplicateSensitiveHeaders,
+            createProxySnareEngine,
+            evaluatePreBodyMinScore,
+            hasValidPsProofSyntax,
+            parseBrowserMajorChrome,
+            parseBrowserMajorFirefox,
+          } from "proxysnare/detector";
+          import {
+            createProxySnareMiddleware,
+            createProxySnareServer,
+            escapeHtmlAttr,
+            injectGuardIntoHtml,
+            stripScriptBySrc,
+            type ProxySnareStore,
+            type ProxySnareMiddlewareOptions,
+            type ProxySnareServerOptions,
+          } from "proxysnare/middleware";
+          import { buildBrowserGuardScript, escapeInlineJson } from "proxysnare/browser-guard";
+          import { resolvePreset } from "proxysnare/presets";
+          import { createUnifiedMiddleware, createUnifiedShield, type UnifiedShieldOptions, type UnifiedMiddlewareOptions } from "proxysnare/unified";
+          class CustomStore implements ProxySnareStore {
+            async get() { return null; }
+            async set() {}
+            supportsAbortSignal = true as const;
+          }
+          interface AppMiddlewareOptions extends ProxySnareMiddlewareOptions { appTag?: string; }
+          interface AppServerOptions extends ProxySnareServerOptions { appTag?: string; }
+          interface AppUnifiedShieldOptions extends UnifiedShieldOptions { appTag?: string; }
+          interface AppUnifiedMiddlewareOptions extends UnifiedMiddlewareOptions { appTag?: string; }
+          const appOptsCheck: [CustomStore, AppMiddlewareOptions, AppServerOptions, AppUnifiedShieldOptions, AppUnifiedMiddlewareOptions] = [
+            new CustomStore(), {}, {}, {}, {},
+          ];
+          const wrapMw = (opts: AppMiddlewareOptions) => createProxySnareMiddleware(opts);
+          const wrapSrv = (opts: AppServerOptions) => createProxySnareServer(opts);
+          const wrapUniSrv = (opts: AppUnifiedShieldOptions) => createUnifiedShield(opts);
+          const wrapUniMw = (opts: AppUnifiedMiddlewareOptions) => createUnifiedMiddleware(opts);
           const plan: ProxySnareNaturalLanguagePlan = root.compileNaturalLanguage("block repeater on http://localhost:3000");
           const preset = resolvePreset("balanced");
           const eng = createProxySnareEngine({ mode: "observe", trustProxy: ["10.0.0.0/8", "::1/128"] });
-          const mw = createProxySnareMiddleware({ mode: "strict", handshakePowBits: 12 });
+          const pathProt = eng.inspectPathProtection("/api/v1", "/api/v1");
+          const hasOv = eng.hasProtectedOverrideHeader({ "x-original-url": "/api" });
+          const preBody = evaluatePreBodyMinScore({}, { mode: "strict" });
+          const preSess = eng.precheckSessionHeaders(preBody.hdrInfo);
+          const dupHdrs = countDuplicateSensitiveHeaders(["Host", "a"]);
+          const chromeMaj: number = parseBrowserMajorChrome("Chrome/135.0.0.0");
+          const ffMaj: number = parseBrowserMajorFirefox("Firefox/135.0");
+          const syntaxOk: boolean = hasValidPsProofSyntax({});
+          const cleanRe: RegExp = CLEAN_ASCII_PATH_RE;
+          const escAttr: string = escapeHtmlAttr("x");
+          const stripped: string = stripScriptBySrc("<script src='/a.js'></script>", "/a.js", null);
+          const injHtml: string = injectGuardIntoHtml("<html></html>", "/__proxysnare", { lowHtml: "<html></html>", alreadyHasGuard: false, alreadyHasPrepend: false });
+          const escJson: string = escapeInlineJson({ ok: true });
+          const mw = createProxySnareMiddleware({
+            mode: "strict",
+            handshakePowBits: 12,
+            verifyBrowserIntegrity: () => ({ ok: true, cdpActive: false }),
+          });
           const srv = createProxySnareServer({ target: "http://127.0.0.1:3000" });
           const uniMw = createUnifiedMiddleware({ mode: "balanced" });
           const uniSrv = createUnifiedShield({ target: "http://127.0.0.1:3000", mode: "strict" });
+          const uniTicketOk = createUnifiedMiddleware({
+            enableVeilBreakTickets: true,
+            store: { async get() { return null; }, async set() {}, async compareAndSet() { return true; }, async delete() {}, supportsAbortSignal: true },
+          });
+          createUnifiedMiddleware({
+            enableVeilBreakTickets: true,
+            // @ts-expect-error enableVeilBreakTickets:true with external store requires take/delete/del
+            store: { async get() { return null; }, async set() {}, async compareAndSet() { return true; }, supportsAbortSignal: true },
+          });
           const js: string = buildBrowserGuardScript({ protectedPaths: ["/api", /^\/v1/] });
+          const resetFalseStore = createProxySnareMiddleware({
+            mode: "strict",
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: false, async reset() { return true; } },
+          });
+          const resetOmittedStore = createProxySnareMiddleware({
+            mode: "strict",
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, async reset() { return true; } },
+          });
+          const abortOnlyStore = createProxySnareMiddleware({
+            mode: "strict",
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: true },
+          });
+          createProxySnareMiddleware({
+            mode: "strict",
+            // @ts-expect-error store without reset() must not accept supportsAbortSignal: false
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: false },
+          });
+          createProxySnareMiddleware({
+            mode: "strict",
+            // @ts-expect-error store without reset() must not omit supportsAbortSignal
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; } },
+          });
+          void appOptsCheck; void wrapMw; void wrapSrv; void wrapUniSrv; void wrapUniMw; void uniTicketOk;
           void plan; void preset; void eng; void mw; void srv; void uniMw; void uniSrv; void js;
+          void pathProt; void hasOv; void preBody; void preSess; void dupHdrs; void chromeMaj; void ffMaj;
+          void syntaxOk; void cleanRe; void escAttr; void stripped; void injHtml; void escJson;
+          void resetFalseStore; void resetOmittedStore; void abortOnlyStore;
           EOF
           npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --types node .ci_typecheck.mts
+          CI_REQUIRE_TSC=1 node --test --test-name-pattern "61\.|67\." test/proxysnare.test.js
 
-      - name: Verify npm tarball hygiene (no __pycache__ / .pyc leaks)
+      - name: Verify npm tarball hygiene (strict allowlist)
         run: |
-          PACK_LIST=$(npm pack --dry-run 2>&1)
-          echo "$PACK_LIST"
-          if echo "$PACK_LIST" | grep -Eq '(\.pyc|__pycache__)'; then
-            echo "ERROR: Python bytecode leaked into npm tarball!"
-            exit 1
-          fi
+          pack_json="$(npm pack --dry-run --json)"
+          printf '%s\n' "$pack_json" | node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (!Array.isArray(data) || !Array.isArray(data[0]?.files)) {
+              console.error("ERROR: Unexpected npm pack --dry-run --json structure");
+              process.exit(1);
+            }
+            const allowed = (p) =>
+              p === "package.json" ||
+              p === "LICENSE" ||
+              p === "README.md" ||
+              p.startsWith("src/") ||
+              p.startsWith("bin/") ||
+              p.startsWith("docs/") ||
+              p.startsWith("assets/");
+            const bad = data[0].files
+              .map((f) => String(f.path || "").replace(/^\.\//, ""))
+              .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));
+            if (bad.length) {
+              console.error("ERROR: Unexpected artifact(s) leaked into npm tarball:", bad);
+              process.exit(1);
+            }
+            console.log("Verified clean npm tarball (" + data[0].files.length + " files)");
+          '

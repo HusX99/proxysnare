@@ -1,8 +1,8 @@
 "use strict";
 
-const crypto = require("node:crypto");
 const http = require("node:http");
 const https = require("node:https");
+const net = require("node:net");
 const querystring = require("node:querystring");
 const { Readable } = require("node:stream");
 const zlib = require("node:zlib");
@@ -23,7 +23,7 @@ const {
   sha256Hex,
   safeEqualHex,
 } = require("./detector.js");
-const { buildBrowserGuardScript, computeGuardIntegrity } = require("./browser-guard.js");
+const { buildBrowserGuardScript, computeGuardIntegrity, escapeInlineJson } = require("./browser-guard.js");
 
 const EMPTY_BUF = Buffer.alloc(0);
 
@@ -82,6 +82,66 @@ function escapeHtmlAttr(s) {
   return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function isLoopbackIpAddr(ip) {
+  if (!ip) return false;
+  const clean = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  return clean === "::1" || (net.isIPv4(clean) && clean.startsWith("127."));
+}
+
+function isExpressPeerTrusted(req, socketRemote) {
+  if (!req?.app || typeof req.app.get !== "function") return false;
+  const rawTp = req.app.get("trust proxy");
+  if (!rawTp) return false;
+  const tpFn = req.app.get("trust proxy fn");
+  if (typeof tpFn === "function") {
+    if (!socketRemote) return false;
+    try { return Boolean(tpFn(socketRemote, 0)); } catch { return false; }
+  }
+  if (typeof rawTp === "function") {
+    if (!socketRemote) return false;
+    try { return Boolean(rawTp(socketRemote, 0)); } catch { return false; }
+  }
+  if (rawTp === true) return true;
+  if (typeof rawTp === "number") return Number.isFinite(rawTp) && rawTp > 0;
+  if (typeof rawTp === "string" && rawTp.trim().toLowerCase() === "loopback") {
+    return isLoopbackIpAddr(socketRemote);
+  }
+  return false;
+}
+
+function isTrustworthyOriginRequest(req, fromTrustedProxy) {
+  const xfp = fromTrustedProxy
+    ? String(req?.headers?.["x-forwarded-proto"] || "").split(",", 1)[0].trim().toLowerCase()
+    : "";
+  if (xfp === "https") return true;
+  if (xfp !== "http" && req?.socket?.encrypted) return true;
+  const xfh = fromTrustedProxy
+    ? String(req?.headers?.["x-forwarded-host"] || "").split(",", 1)[0].trim().toLowerCase()
+    : "";
+  const host = xfh || String(req?.headers?.["host"] || "").trim().toLowerCase();
+  if (!host) return true;
+  let bare = "";
+  if (host.startsWith("[")) {
+    const rb = host.indexOf("]");
+    if (rb <= 1) return false;
+    bare = host.slice(1, rb);
+  } else {
+    bare = host.split(":", 1)[0];
+  }
+  if (!bare) return true;
+  if (bare.endsWith(".") && !bare.endsWith("..")) bare = bare.slice(0, -1);
+  if (bare === "localhost" || bare.endsWith(".localhost")) return true;
+  if (net.isIPv4(bare)) return bare.startsWith("127.");
+  if (net.isIPv6(bare)) {
+    try {
+      return new URL(`http://[${bare}]/`).hostname === "[::1]";
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function readRequestBody(req, maxBytes = 1024 * 1024, timeoutMs = 15_000) {
   if (req.readableEnded) {
     return Promise.resolve(Buffer.alloc(0));
@@ -109,27 +169,21 @@ function readRequestBody(req, maxBytes = 1024 * 1024, timeoutMs = 15_000) {
         clearTimeout(timer);
         timer = null;
       }
-      req.removeListener("data", onData);
-      req.removeListener("end", onEnd);
-      req.removeListener("error", onError);
-      req.removeListener("aborted", onAborted);
-      req.removeListener("close", onClose);
+      if (typeof req.removeListener === "function") {
+        req.removeListener("data", onData);
+        req.removeListener("end", onEnd);
+        req.removeListener("error", onError);
+        req.removeListener("aborted", onAborted);
+        req.removeListener("close", onClose);
+      }
       if (err) reject(err);
       else resolve(val);
     };
 
-    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      timer = setTimeout(() => {
-        req.pause();
-        finish(Object.assign(new Error("REQUEST_BODY_TIMEOUT"), { statusCode: 408 }));
-      }, timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
-    }
-
     const onData = (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        req.pause();
+        if (typeof req.pause === "function") req.pause();
         finish(Object.assign(new Error("BODY_TOO_LARGE"), { statusCode: 413 }));
         return;
       }
@@ -142,11 +196,28 @@ function readRequestBody(req, maxBytes = 1024 * 1024, timeoutMs = 15_000) {
       if (!req.complete) finish(Object.assign(new Error("REQUEST_ABORTED"), { statusCode: 400 }));
     };
 
-    req.on("data", onData);
-    req.on("end", onEnd);
-    req.on("error", onError);
-    req.on("aborted", onAborted);
-    req.on("close", onClose);
+    if (typeof req.on !== "function") {
+      finish(new TypeError("REQUEST_STREAM_UNREADABLE"));
+      return;
+    }
+    try {
+      req.on("data", onData);
+      req.on("end", onEnd);
+      req.on("error", onError);
+      req.on("aborted", onAborted);
+      req.on("close", onClose);
+    } catch (attachErr) {
+      finish(attachErr);
+      return;
+    }
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (typeof req.pause === "function") req.pause();
+        finish(Object.assign(new Error("REQUEST_BODY_TIMEOUT"), { statusCode: 408 }));
+      }, timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+    }
   });
 }
 
@@ -192,7 +263,7 @@ function validateHandshakeClientHeaders(
   const effectiveTrustedProxy =
     fromTrustedProxy !== undefined
       ? Boolean(fromTrustedProxy)
-      : Boolean(req?.app && typeof req.app.get === "function" && req.app.get("trust proxy"));
+      : isExpressPeerTrusted(req, String(req?.socket?.remoteAddress || "").trim());
 
   if (hasDuplicateHostOrCl(req.rawHeaders)) {
     return { ok: false, status: 403, error: "DUPLICATE_HEADER_SMUGGLING" };
@@ -207,7 +278,7 @@ function validateHandshakeClientHeaders(
     }
     const normHost = host ? normalizeHostDefaultPort(host) : "";
     const xfhFirst = effectiveTrustedProxy
-      ? normalizeHostDefaultPort(String(headers["x-forwarded-host"] || "").split(",")[0] || "")
+      ? normalizeHostDefaultPort(String(headers["x-forwarded-host"] || "").split(",", 1)[0] || "")
       : "";
     if ((!normHost || originHost !== normHost) && (!xfhFirst || originHost !== xfhFirst)) {
       return { ok: false, status: 403, error: "CROSS_ORIGIN_HANDSHAKE_DENIED" };
@@ -332,10 +403,1154 @@ function createProxySnareMiddleware(options = {}) {
   const bodyReadTimeoutMs = Number.isFinite(options.bodyReadTimeoutMs) && options.bodyReadTimeoutMs > 0 ? options.bodyReadTimeoutMs : 15_000;
   const parseReqBody = options.parseReqBody !== false;
   const extStore = options.store && typeof options.store.get === "function" && typeof options.store.set === "function" ? options.store : null;
+  const singleWorkerStore = options.singleWorkerStore === true;
+  const hasAtomicStoreCommit = Boolean(
+    extStore &&
+    (typeof extStore.compareAndSet === "function" ||
+      typeof extStore.setIfNotExists === "function" ||
+      typeof extStore.setIfNewer === "function")
+  );
+  const hasAtomicNonceClaim = Boolean(
+    extStore &&
+    (typeof extStore.setIfNotExists === "function" || typeof extStore.compareAndSet === "function")
+  );
   const engine = createProxySnareEngine(options);
+  const confirmedSharedNonces = new Map();
+  const confirmedExistingSharedNonces = new Map();
+  const unknownSharedNonces = new Map();
+  const pendingSharedNonces = new Map();
+  const inFlightSharedNonceOps = new Set();
+  const inFlightSharedNonceByKey = new Map();
+  const inFlightSharedReadOps = new Set();
+  const MAX_PENDING_SHARED_READS =
+    Number.isInteger(options.maxPendingSharedReads) && options.maxPendingSharedReads > 0
+      ? options.maxPendingSharedReads
+      : Math.max(4096, (engine.maxSessions || 10000) * 4);
+  let storeResetInFlight = null;
+  let lastStoreResetAt = 0;
+  const storeResetWaiters = new Set();
+  const wakeStoreResetWaiters = () => {
+    if (storeResetWaiters.size === 0) return;
+    const waiters = Array.from(storeResetWaiters);
+    storeResetWaiters.clear();
+    for (const wake of waiters) {
+      try { wake(); } catch {}
+    }
+  };
+  const sessionCommitChains = new Map();
+  const fencedPlainWrites = new Map();
+  const pendingHeadRepairs = new Map();
+  const pendingHeadLatest = new Map();
+  const journalWalkProgress = new Map();
+  const inFlightHeadWriteOps = new Set();
+  const inFlightPlainWriteOps = new Set();
+  const inFlightSharedWriteOps = new Set();
+  let reclaimScanCursor = 0;
+  let reclaimScanEpoch = 0;
+  const MAX_PENDING_HEAD_REPAIRS =
+    Number.isInteger(options.maxPendingHeadRepairs) && options.maxPendingHeadRepairs > 0
+      ? options.maxPendingHeadRepairs
+      : Math.max(1024, engine.maxSessions || 10000);
+  const MAX_PENDING_SHARED_WRITES =
+    Number.isInteger(options.maxPendingSharedWrites) && options.maxPendingSharedWrites > 0
+      ? options.maxPendingSharedWrites
+      : Math.max(4096, (engine.maxSessions || 10000) * 4);
+  // Node.js timers cap delays at signed 32-bit INT_MAX (2,147,483,647 ms); because the derived
+  // per-session commit-queue timeout is `Math.max(storeOpTimeoutMs * 2, storeOpTimeoutMs + 50)`,
+  // cap `storeTimeoutMs` at half of INT_MAX so neither wait overflows Node's timer limit to 1 ms.
+  const MAX_STORE_TIMEOUT_MS = 1_073_741_823;
+  if (options.storeTimeoutMs !== undefined) {
+    const rawStoreTmo = Number(options.storeTimeoutMs);
+    if (Number.isFinite(rawStoreTmo) && rawStoreTmo > MAX_STORE_TIMEOUT_MS) {
+      throw new RangeError(
+        `ProxySnare storeTimeoutMs (${options.storeTimeoutMs}) exceeds maximum safe timer delay (${MAX_STORE_TIMEOUT_MS}ms)`
+      );
+    }
+  }
+  const storeOpTimeoutMs =
+    Number.isFinite(Number(options.storeTimeoutMs)) && Number(options.storeTimeoutMs) >= 10
+      ? Number(options.storeTimeoutMs)
+      : 5000;
+  const awaitStoreOp = (promiseOrVal, label = "SESSION_STORE_TIMEOUT", timeoutMs = storeOpTimeoutMs) => {
+    const p = Promise.resolve(promiseOrVal);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(Object.assign(new Error(label), { code: label, retryable: true, statusCode: 503 }));
+      }, timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+      p.then(
+        (v) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(v);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  };
+  const awaitStoreDeadline = (opOrPromise, deadlineMs, label = "SESSION_STORE_TIMEOUT") => {
+    const mkTimeout = () => Object.assign(new Error(label), { code: label, retryable: true, statusCode: 503 });
+    if (typeof opOrPromise === "function") {
+      const remBefore = deadlineMs - Date.now();
+      if (remBefore <= 0) {
+        return Promise.reject(mkTimeout());
+      }
+      let started;
+      try {
+        started = Promise.resolve(opOrPromise());
+      } catch (syncErr) {
+        return Promise.reject(syncErr);
+      }
+      // Always observe late rejections on every started operation so a timeout cannot leave an unhandled rejection.
+      started.catch(() => {});
+      const remAfter = deadlineMs - Date.now();
+      if (remAfter <= 0) {
+        return Promise.reject(mkTimeout());
+      }
+      return awaitStoreOp(started, label, remAfter);
+    }
+    const observed = Promise.resolve(opOrPromise);
+    observed.catch(() => {});
+    const remMs = deadlineMs - Date.now();
+    if (remMs <= 0) {
+      return Promise.reject(mkTimeout());
+    }
+    return awaitStoreOp(observed, label, remMs);
+  };
+  let storeTransportGen = 0;
+  let lastConfirmedResetGen = -1;
+  const retireTimedOutToken = (tok, opSet, extraSet = null) => {
+    tok.retired = true;
+    opSet.delete(tok);
+    if (extraSet) extraSet.delete(tok);
+    if (tok.nKey && inFlightSharedNonceByKey.get(tok.nKey) === tok) {
+      inFlightSharedNonceByKey.delete(tok.nKey);
+    }
+    if (typeof tok.retire === "function") tok.retire();
+  };
+  const markOpTimedOut = (tok, err, opSet, extraSet = null) => {
+    tok.timedOut = true;
+    tok.abort(err);
+    if (typeof tok.gen === "number" && tok.gen <= lastConfirmedResetGen) {
+      retireTimedOutToken(tok, opSet, extraSet);
+      return;
+    }
+    triggerBoundedStoreReset();
+  };
+  const triggerBoundedStoreReset = () => {
+    if (!extStore || typeof extStore.reset !== "function") return null;
+    if (storeResetInFlight) return storeResetInFlight;
+    const now = Date.now();
+    if (lastStoreResetAt && (now - lastStoreResetAt) < storeOpTimeoutMs) return null;
+    const allOpSets = [
+      inFlightSharedNonceOps,
+      inFlightSharedReadOps,
+      inFlightHeadWriteOps,
+      inFlightPlainWriteOps,
+      inFlightSharedWriteOps,
+    ];
+    let hasTimedOut = false;
+    for (const opSet of allOpSets) {
+      for (const tok of opSet) {
+        if (tok && tok.timedOut) { hasTimedOut = true; break; }
+      }
+      if (hasTimedOut) break;
+    }
+    if (!hasTimedOut) return null;
+    lastStoreResetAt = now;
+    // Capture the generation covered by this reset and keep new store operations gated until
+    // reset() finishes handing off to the replacement transport, advancing storeTransportGen only
+    // once retirement is confirmed so no operation on the old transport can escape this reset and
+    // no replacement-transport operation can fall into an earlier reset's retirement set.
+    const coveredGen = storeTransportGen;
+    const rawResetP = Promise.resolve()
+      .then(() => extStore.reset())
+      .then((resetRes) => {
+        if (storeResetInFlight === rawResetP) storeResetInFlight = null;
+        // Release timed-out slots only when reset() confirms stalled operations are retired and can no longer write.
+        if (resetRes === false) {
+          wakeStoreResetWaiters();
+          return false;
+        }
+        if (coveredGen > lastConfirmedResetGen) lastConfirmedResetGen = coveredGen;
+        if (storeTransportGen <= coveredGen) storeTransportGen = coveredGen + 1;
+        for (const opSet of allOpSets) {
+          for (const tok of Array.from(opSet)) {
+            if (tok && tok.timedOut && typeof tok.gen === "number" && tok.gen <= coveredGen) {
+              retireTimedOutToken(tok, opSet);
+            }
+          }
+        }
+        wakeStoreResetWaiters();
+        return true;
+      })
+      .catch(() => {
+        if (storeResetInFlight === rawResetP) storeResetInFlight = null;
+        wakeStoreResetWaiters();
+        return false;
+      });
+    storeResetInFlight = rawResetP;
+    return rawResetP;
+  };
+  const waitForStoreResetGate = async (deadlineMs, label, maxWaiters, satCode = label) => {
+    while (storeResetInFlight) {
+      const nowMs = Date.now();
+      const remMs = deadlineMs !== null ? (deadlineMs - nowMs) : storeOpTimeoutMs;
+      if (remMs <= 0) {
+        throw Object.assign(new Error(label), {
+          code: label,
+          retryable: true,
+          statusCode: 503,
+          _writeSkipped: true,
+        });
+      }
+      if (storeResetWaiters.size >= maxWaiters) {
+        throw Object.assign(new Error(satCode), {
+          code: satCode,
+          retryable: true,
+          statusCode: 503,
+          _writeSkipped: true,
+        });
+      }
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        let timer = null;
+        const wake = () => {
+          if (settled) return;
+          settled = true;
+          if (timer !== null) clearTimeout(timer);
+          storeResetWaiters.delete(wake);
+          resolve();
+        };
+        storeResetWaiters.add(wake);
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          storeResetWaiters.delete(wake);
+          reject(Object.assign(new Error(label), {
+            code: label,
+            retryable: true,
+            statusCode: 503,
+            _writeSkipped: true,
+          }));
+        }, remMs);
+        if (typeof timer.unref === "function") timer.unref();
+      });
+    }
+  };
+  const boundedExtGet = async (key, deadlineMs = null, label = "SESSION_STORE_TIMEOUT") => {
+    const effDl = deadlineMs !== null ? deadlineMs : (Date.now() + storeOpTimeoutMs);
+    if (storeResetInFlight) {
+      await waitForStoreResetGate(effDl, label, MAX_PENDING_SHARED_READS, "SHARED_STORE_READ_SATURATED");
+    }
+    if (inFlightSharedReadOps.size >= MAX_PENDING_SHARED_READS) {
+      triggerBoundedStoreReset();
+      throw Object.assign(new Error("SHARED_STORE_READ_SATURATED"), {
+        code: "SHARED_STORE_READ_SATURATED",
+        retryable: true,
+        statusCode: 503,
+      });
+    }
+    if (Date.now() >= effDl) {
+      throw Object.assign(new Error(label), {
+        code: label,
+        retryable: true,
+        statusCode: 503,
+      });
+    }
+    const readAc = typeof AbortController === "function" ? new AbortController() : null;
+    const readOpts = readAc ? { signal: readAc.signal } : undefined;
+    const readTok = {
+      gen: storeTransportGen,
+      timedOut: false,
+      retired: false,
+      abort: (reason) => { if (readAc && !readAc.signal.aborted) { try { readAc.abort(reason); } catch {} } },
+    };
+    inFlightSharedReadOps.add(readTok);
+    const releaseRead = () => { inFlightSharedReadOps.delete(readTok); };
+    let rawReadP;
+    try {
+      rawReadP = Promise.resolve(extStore.get(key, readOpts));
+    } catch (syncErr) {
+      releaseRead();
+      throw syncErr;
+    }
+    rawReadP.then(releaseRead, releaseRead);
+    const boundedP = awaitStoreDeadline(rawReadP, effDl, label);
+    return boundedP.catch((err) => {
+      if (err && err.code === label) {
+        markOpTimedOut(readTok, err, inFlightSharedReadOps);
+      }
+      throw err;
+    });
+  };
+  const boundedExtWrite = async (startFn, deadlineMs = null, label = "SESSION_STORE_TIMEOUT") => {
+    const effDl = deadlineMs !== null ? deadlineMs : (Date.now() + storeOpTimeoutMs);
+    if (storeResetInFlight) {
+      await waitForStoreResetGate(effDl, label, MAX_PENDING_SHARED_WRITES, "SHARED_STORE_WRITE_SATURATED");
+    }
+    if (inFlightSharedWriteOps.size >= MAX_PENDING_SHARED_WRITES) {
+      triggerBoundedStoreReset();
+      throw Object.assign(new Error("SHARED_STORE_WRITE_SATURATED"), {
+        code: "SHARED_STORE_WRITE_SATURATED",
+        retryable: true,
+        statusCode: 503,
+      });
+    }
+    if (Date.now() >= effDl) {
+      throw Object.assign(new Error(label), {
+        code: label,
+        retryable: true,
+        statusCode: 503,
+        _writeSkipped: true,
+      });
+    }
+    const writeAc = typeof AbortController === "function" ? new AbortController() : null;
+    const writeOpts = writeAc ? { signal: writeAc.signal } : undefined;
+    const writeTok = {
+      gen: storeTransportGen,
+      timedOut: false,
+      retired: false,
+      abort: (reason) => { if (writeAc && !writeAc.signal.aborted) { try { writeAc.abort(reason); } catch {} } },
+    };
+    inFlightSharedWriteOps.add(writeTok);
+    const releaseWrite = () => { inFlightSharedWriteOps.delete(writeTok); };
+    let rawWriteP;
+    try {
+      rawWriteP = Promise.resolve(startFn(writeOpts));
+    } catch (syncErr) {
+      releaseWrite();
+      throw syncErr;
+    }
+    rawWriteP.then(releaseWrite, releaseWrite);
+    const boundedP = awaitStoreDeadline(rawWriteP, effDl, label);
+    return boundedP.catch((err) => {
+      if (err && err.code === label) {
+        markOpTimedOut(writeTok, err, inFlightSharedWriteOps);
+      }
+      throw err;
+    });
+  };
+  const runSessionCommitSerialized = (sid, fn) => {
+    const prev = sessionCommitChains.get(sid) || Promise.resolve();
+    const outerTimeoutMs = Math.max(storeOpTimeoutMs * 2, storeOpTimeoutMs + 50);
+    const queueDeadlineMs = Date.now() + outerTimeoutMs;
+    let canceled = false;
+    let started = false;
+    let expired = false;
+    const isExpired = () => expired || Date.now() >= queueDeadlineMs;
+    const mkCommitTimeoutErr = () => Object.assign(new Error("SESSION_COMMIT_TIMEOUT"), {
+      code: "SESSION_COMMIT_TIMEOUT",
+      retryable: true,
+      statusCode: 503,
+    });
+    const runBounded = () => {
+      if (canceled || isExpired()) {
+        return Promise.reject(mkCommitTimeoutErr());
+      }
+      started = true;
+      return awaitStoreDeadline(() => fn(queueDeadlineMs, isExpired), queueDeadlineMs, "SESSION_COMMIT_TIMEOUT");
+    };
+    const chained = prev.then(runBounded, runBounded);
+    // Prevent unhandled rejection when a queued entry times out while waiting behind a predecessor.
+    chained.catch(() => {});
+    const cleanup = () => {
+      if (sessionCommitChains.get(sid) === chained) sessionCommitChains.delete(sid);
+    };
+    chained.then(cleanup, cleanup);
+    sessionCommitChains.set(sid, chained);
+    return awaitStoreDeadline(chained, queueDeadlineMs, "SESSION_COMMIT_TIMEOUT").catch((err) => {
+      expired = true;
+      if (!started) canceled = true;
+      throw err;
+    });
+  };
+  const usesEdgeJournal = Boolean(
+    extStore &&
+    typeof extStore.compareAndSet !== "function" &&
+    typeof extStore.setIfNewer !== "function" &&
+    typeof extStore.setIfNotExists === "function"
+  );
+  const isValidSessionSnap = (rec) =>
+    Boolean(rec && typeof rec === "object" && typeof rec.sessionId === "string" && typeof rec.canary === "string");
+  const predecessorMatches = (rec, expectedPrev) =>
+    Boolean(
+      isValidSessionSnap(rec) &&
+      expectedPrev &&
+      Number(rec.lastSeq || 0) === Number(expectedPrev.lastSeq || 0) &&
+      String(rec.canary || "") === String(expectedPrev.canary || "")
+    );
+  const MAX_EDGE_JOURNAL_RECORDS = 64;
+  const edgeKeyFor = (sid, prevSeq, prevCanary) => `ps:sess:${sid}:next:${Number(prevSeq || 0)}:${String(prevCanary || "")}`;
+  const mergeJournalEdge = (base, edge) => {
+    const baseSteps = Number.isSafeInteger(base && base.journalSteps) && base.journalSteps > 0 ? base.journalSteps : 0;
+    const edgeSteps =
+      Number.isSafeInteger(edge && edge.journalSteps) && edge.journalSteps > baseSteps
+        ? edge.journalSteps
+        : baseSteps + 1;
+    return {
+      ...base,
+      ...edge,
+      sessionId: base.sessionId,
+      ...(typeof base.keyB64 === "string" ? { keyB64: base.keyB64 } : {}),
+      lastSeq: Number(edge.lastSeq || 0),
+      canary: String(edge.canary || ""),
+      journalSteps: edgeSteps,
+      ...(edgeSteps >= MAX_EDGE_JOURNAL_RECORDS || edge.journalExhausted ? { journalExhausted: true } : {}),
+    };
+  };
+  const rememberJournalWalkProgress = (sid, snap) => {
+    if (!usesEdgeJournal || !isValidSessionSnap(snap)) return;
+    const nowMs = Date.now();
+    if (!Number.isFinite(snap.exp) || snap.exp <= nowMs) return;
+    const prev = journalWalkProgress.get(sid);
+    if (
+      prev &&
+      prev.exp > nowMs &&
+      (!prev.keyB64 || !snap.keyB64 || prev.keyB64 === snap.keyB64) &&
+      Number(prev.lastSeq || 0) >= Number(snap.lastSeq || 0)
+    ) {
+      return;
+    }
+    if (!journalWalkProgress.has(sid) && journalWalkProgress.size >= MAX_PENDING_HEAD_REPAIRS) {
+      for (const [k, v] of journalWalkProgress) {
+        if (!v || !Number.isFinite(v.exp) || v.exp <= nowMs) journalWalkProgress.delete(k);
+        if (journalWalkProgress.size < MAX_PENDING_HEAD_REPAIRS) break;
+      }
+      if (journalWalkProgress.size >= MAX_PENDING_HEAD_REPAIRS) {
+        const oldest = journalWalkProgress.keys().next();
+        if (!oldest.done) journalWalkProgress.delete(oldest.value);
+      }
+    }
+    journalWalkProgress.set(sid, snap);
+  };
+  const resolveLatestStoredSession = async (sid, baseRec, readBudget = null, bounded = false, deadlineMs = null) => {
+    let best = isValidSessionSnap(baseRec) ? baseRec : null;
+    if (!usesEdgeJournal || !best) return readBudget ? { snap: best, budgetExhausted: false } : best;
+    const baseSeq = Number(best.lastSeq || 0);
+    // Resume from previously verified journal-walk progress on this worker when the durable head
+    // has not yet caught up, so retries under tight lookup deadlines make forward progress rather
+    // than restarting from sequence 0 on every attempt.
+    const cachedProg = journalWalkProgress.get(sid);
+    if (cachedProg) {
+      const nowMs = Date.now();
+      const sameKey = !cachedProg.keyB64 || !best.keyB64 || cachedProg.keyB64 === best.keyB64;
+      if (!Number.isFinite(cachedProg.exp) || cachedProg.exp <= nowMs || !sameKey) {
+        journalWalkProgress.delete(sid);
+      } else if (Number(cachedProg.lastSeq || 0) > baseSeq) {
+        best = cachedProg;
+      } else {
+        journalWalkProgress.delete(sid);
+      }
+    }
+    if (best.journalExhausted || Number(best.journalSteps || 0) >= MAX_EDGE_JOURNAL_RECORDS) {
+      if (Number(best.lastSeq || 0) > baseSeq) {
+        scheduleHeadMaintenance(sid, best, baseRec);
+      }
+      return readBudget ? { snap: best, budgetExhausted: false } : best;
+    }
+    for (let steps = 0; steps <= MAX_EDGE_JOURNAL_RECORDS; steps++) {
+      if (readBudget) {
+        if (readBudget.remaining <= 0) {
+          if (Number(best.lastSeq || 0) > baseSeq) {
+            rememberJournalWalkProgress(sid, best);
+            scheduleHeadMaintenance(sid, best, baseRec);
+          }
+          return { snap: best, budgetExhausted: true };
+        }
+        readBudget.remaining -= 1;
+      }
+      const nextKey = edgeKeyFor(sid, best.lastSeq, best.canary);
+      let nxt;
+      try {
+        nxt = deadlineMs !== null
+          ? await boundedExtGet(nextKey, deadlineMs, "SESSION_STORE_TIMEOUT")
+          : await boundedExtGet(nextKey, null, "SESSION_STORE_TIMEOUT");
+      } catch (walkErr) {
+        // Persist and schedule checkpoint repair for any verified progress achieved before timeout
+        // so both retries on this worker and other workers advance from the verified tip, while
+        // still failing the current lookup (never validating/acknowledging a stale tip).
+        if (Number(best.lastSeq || 0) > baseSeq) {
+          rememberJournalWalkProgress(sid, best);
+          scheduleHeadMaintenance(sid, best, baseRec);
+        }
+        throw walkErr;
+      }
+      if (!isValidSessionSnap(nxt) || Number(nxt.lastSeq || 0) <= Number(best.lastSeq || 0)) break;
+      best = mergeJournalEdge(best, nxt);
+      if (best.journalExhausted || Number(best.journalSteps || 0) >= MAX_EDGE_JOURNAL_RECORDS) break;
+    }
+    if (Number(best.lastSeq || 0) > baseSeq) {
+      rememberJournalWalkProgress(sid, best);
+    }
+    return readBudget ? { snap: best, budgetExhausted: false } : best;
+  };
+  const syncLocalSessionIfNewer = (sid, rec) => {
+    if (!isValidSessionSnap(rec)) return;
+    const cur = engine.exportSessionRecord(sid);
+    if (!cur || Number(rec.lastSeq || 0) > Number(cur.lastSeq || 0)) {
+      engine.importSessionRecord(rec);
+    }
+  };
+  const scheduleHeadMaintenance = (sid, initialTarget, initialPrev = null) => {
+    if (!extStore || !usesEdgeJournal || !isValidSessionSnap(initialTarget)) return;
+    const ttlMs = initialTarget.exp - Date.now();
+    if (ttlMs <= 0) return;
+    const sessKey = `ps:sess:${sid}`;
+    if (pendingHeadRepairs.has(sid)) {
+      const prevQueued = pendingHeadLatest.get(sid);
+      if (!prevQueued || Number(initialTarget.lastSeq || 0) > Number(prevQueued.lastSeq || 0)) {
+        pendingHeadLatest.set(sid, initialTarget);
+      }
+      return;
+    }
+    if (inFlightHeadWriteOps.size >= MAX_PENDING_HEAD_REPAIRS) {
+      triggerBoundedStoreReset();
+      return;
+    }
+    if (pendingHeadRepairs.size >= MAX_PENDING_HEAD_REPAIRS) return;
+    let timedOut = false;
+    const trackHeadWrite = (startFn, stepDeadlineMs, onStarted = null) => {
+      // Enforce maxPendingHeadRepairs (and defer while a transport reset is in flight) immediately
+      // before starting each adapter write, including follow-up writes after journal reads, so
+      // checkpoint capacity is never exceeded while committed edges remain durable for later repair.
+      if (storeResetInFlight || inFlightHeadWriteOps.size >= MAX_PENDING_HEAD_REPAIRS) {
+        if (!storeResetInFlight) triggerBoundedStoreReset();
+        return Promise.reject(Object.assign(new Error("HEAD_MAINT_SATURATED"), {
+          code: "HEAD_MAINT_SATURATED",
+          retryable: true,
+          statusCode: 503,
+        }));
+      }
+      if (Date.now() >= stepDeadlineMs) {
+        return Promise.reject(Object.assign(new Error("HEAD_MAINT_TIMEOUT"), {
+          code: "HEAD_MAINT_TIMEOUT",
+          retryable: true,
+          statusCode: 503,
+          _writeSkipped: true,
+        }));
+      }
+      const headAc = typeof AbortController === "function" ? new AbortController() : null;
+      const headOpts = headAc ? { signal: headAc.signal } : undefined;
+      const tok = {
+        gen: storeTransportGen,
+        timedOut: false,
+        retired: false,
+        abort: (reason) => { if (headAc && !headAc.signal.aborted) { try { headAc.abort(reason); } catch {} } },
+        retire: () => { inFlightHeadWriteOps.delete(tok); },
+      };
+      inFlightHeadWriteOps.add(tok);
+      const releaseTok = () => { inFlightHeadWriteOps.delete(tok); };
+      let writeP;
+      try {
+        writeP = Promise.resolve().then(() => {
+          if (Date.now() >= stepDeadlineMs) {
+            throw Object.assign(new Error("HEAD_MAINT_TIMEOUT"), {
+              code: "HEAD_MAINT_TIMEOUT",
+              retryable: true,
+              statusCode: 503,
+              _writeSkipped: true,
+            });
+          }
+          return startFn(headOpts);
+        });
+      } catch (syncErr) {
+        releaseTok();
+        return Promise.reject(syncErr);
+      }
+      writeP.then(releaseTok, releaseTok);
+      if (typeof onStarted === "function") onStarted(writeP, tok);
+      return awaitStoreDeadline(writeP, stepDeadlineMs, "HEAD_MAINT_TIMEOUT").catch((err) => {
+        if (err && err.code === "HEAD_MAINT_TIMEOUT" && !err._writeSkipped) {
+          markOpTimedOut(tok, err, inFlightHeadWriteOps);
+        }
+        throw err;
+      });
+    };
+    const maintP = (async () => {
+      let curTarget = initialTarget;
+      let prevForConditional = initialPrev;
+      while (curTarget) {
+        pendingHeadLatest.delete(sid);
+        const writeTtlMs = curTarget.exp - Date.now();
+        if (writeTtlMs <= 0) break;
+        const stepDeadlineMs = Date.now() + storeOpTimeoutMs;
+        let lastUncondWrite = null;
+        const runUncondHeadWrite = async (snap, ttlMs) => {
+          await trackHeadWrite(
+            (headOpts) => extStore.set(sessKey, snap, ttlMs, headOpts),
+            stepDeadlineMs,
+            (writeP) => { lastUncondWrite = { promise: writeP, target: snap }; }
+          );
+        };
+        try {
+          if (typeof extStore.setIfNewer === "function") {
+            await trackHeadWrite(
+              (headOpts) => extStore.setIfNewer(sessKey, curTarget, writeTtlMs, prevForConditional, headOpts),
+              stepDeadlineMs
+            );
+          } else {
+            await runUncondHeadWrite(curTarget, writeTtlMs);
+            lastUncondWrite = null;
+            const newest = await resolveLatestStoredSession(sid, curTarget, null, true, stepDeadlineMs);
+            if (newest && Number(newest.lastSeq || 0) > Number(curTarget.lastSeq || 0)) {
+              syncLocalSessionIfNewer(sid, newest);
+              const repairTtl = newest.exp - Date.now();
+              if (repairTtl > 0) {
+                await runUncondHeadWrite(newest, repairTtl);
+              }
+            }
+          }
+        } catch (err) {
+          if (err && err.code === "HEAD_MAINT_SATURATED") {
+            break;
+          }
+          if (err && (err.code === "HEAD_MAINT_TIMEOUT" || err.code === "SESSION_STORE_TIMEOUT" || err.code === "SHARED_STORE_READ_SATURATED")) {
+            timedOut = true;
+            // If any unconditional checkpoint write settles late after timeout, reconcile forward from
+            // immutable journal edges using that specific write's snapshot so a stale checkpoint never
+            // leaves the head behind newer transitions. Meanwhile, its token stays in inFlightHeadWriteOps
+            // until settled or confirmed retired by reset(), bounding unresolved checkpoint writes.
+            if (lastUncondWrite && typeof extStore.setIfNewer !== "function") {
+              const { promise: lateWriteP, target: staleTarget } = lastUncondWrite;
+              lateWriteP.then(
+                () => {
+                  const lateDeadline = Date.now() + storeOpTimeoutMs;
+                  resolveLatestStoredSession(sid, staleTarget, null, true, lateDeadline)
+                    .then((newest) => {
+                      if (newest && Number(newest.lastSeq || 0) > Number(staleTarget.lastSeq || 0)) {
+                        syncLocalSessionIfNewer(sid, newest);
+                        scheduleHeadMaintenance(sid, newest, null);
+                      }
+                    })
+                    .catch(() => {});
+                },
+                () => {}
+              );
+            }
+            break;
+          }
+          // Head write is repairable once the durable journal edge claim has committed;
+          // subsequent lookups traverse from ps:sess:<sid> through the claimed edge.
+        }
+        const queuedNext = pendingHeadLatest.get(sid);
+        if (queuedNext && Number(queuedNext.lastSeq || 0) > Number(curTarget.lastSeq || 0)) {
+          prevForConditional = curTarget;
+          curTarget = queuedNext;
+        } else {
+          curTarget = null;
+        }
+      }
+    })().finally(() => {
+      if (pendingHeadRepairs.get(sid) === maintP) {
+        pendingHeadRepairs.delete(sid);
+      }
+      const leftover = pendingHeadLatest.get(sid);
+      pendingHeadLatest.delete(sid);
+      if (leftover && !timedOut) {
+        scheduleHeadMaintenance(sid, leftover, null);
+      }
+    });
+    pendingHeadRepairs.set(sid, maintP);
+  };
+  const commitSessionTransition = (sid, pendingAdvance) => {
+    return runSessionCommitSerialized(sid, async (commitDeadlineMs, isExpired) => {
+      const expectedPrev = pendingAdvance && pendingAdvance._expectedPrev ? pendingAdvance._expectedPrev : null;
+      if (!Number.isFinite(pendingAdvance.exp) || pendingAdvance.exp <= Date.now()) {
+        return { ok: false, reason: "expired" };
+      }
+      const sessKey = `ps:sess:${sid}`;
+      const syncLocalIfNewer = (rec) => syncLocalSessionIfNewer(sid, rec);
+      const checkPredecessor = (storeRec, curLive) => {
+        if (!expectedPrev) return { matched: true };
+        if (curLive && !predecessorMatches(curLive, expectedPrev)) {
+          return { matched: false, latest: curLive };
+        }
+        if (isValidSessionSnap(storeRec)) {
+          if (!predecessorMatches(storeRec, expectedPrev)) {
+            syncLocalIfNewer(storeRec);
+            return { matched: false, latest: storeRec };
+          }
+          return { matched: true };
+        }
+        if (!curLive || !predecessorMatches(curLive, expectedPrev)) {
+          return { matched: false, latest: curLive || null };
+        }
+        return { matched: true };
+      };
+      const mkCommitTimeout = () => Object.assign(new Error("SESSION_COMMIT_TIMEOUT"), {
+        code: "SESSION_COMMIT_TIMEOUT",
+        retryable: true,
+        statusCode: 503,
+      });
+      const runIndeterminateWrite = (writeFn, dlMs = null) => {
+        if (isExpired() || (dlMs != null && Date.now() >= dlMs)) {
+          return Promise.reject(mkCommitTimeout());
+        }
+        const effectiveDl = dlMs != null ? Math.min(dlMs, Date.now() + storeOpTimeoutMs) : (Date.now() + storeOpTimeoutMs);
+        return boundedExtWrite(writeFn, effectiveDl, "SESSION_COMMIT_WRITE_TIMEOUT");
+      };
+
+      if (typeof extStore.compareAndSet === "function") {
+        for (let attempt = 0; attempt < 32; attempt++) {
+          if (pendingAdvance.exp <= Date.now()) return { ok: false, reason: "expired" };
+          if (isExpired()) {
+            throw mkCommitTimeout();
+          }
+          const rawStore = await boundedExtGet(
+            sessKey,
+            Math.min(commitDeadlineMs, Date.now() + storeOpTimeoutMs),
+            "SESSION_COMMIT_TIMEOUT"
+          );
+          if (isExpired()) {
+            throw mkCommitTimeout();
+          }
+          const storeRec = isValidSessionSnap(rawStore) ? rawStore : null;
+          const curLive = engine.exportSessionRecord(sid);
+          const pred = checkPredecessor(storeRec, curLive);
+          if (!pred.matched) return { ok: false, reason: "stale_predecessor", latest: pred.latest };
+          const remTtlMs = pendingAdvance.exp - Date.now();
+          if (remTtlMs <= 0) return { ok: false, reason: "expired" };
+          const swapped = await runIndeterminateWrite(
+            (opOpts) => extStore.compareAndSet(sessKey, storeRec, pendingAdvance, remTtlMs, opOpts),
+            commitDeadlineMs
+          );
+          if (swapped) {
+            if (pendingAdvance.exp <= Date.now()) {
+              return { ok: false, reason: "expired" };
+            }
+            syncLocalIfNewer(pendingAdvance);
+            return { ok: true, record: pendingAdvance };
+          }
+          if (Date.now() >= commitDeadlineMs) {
+            throw mkCommitTimeout();
+          }
+          const rawAfter = await boundedExtGet(
+            sessKey,
+            Math.min(commitDeadlineMs, Date.now() + storeOpTimeoutMs),
+            "SESSION_COMMIT_TIMEOUT"
+          );
+          const afterRec = isValidSessionSnap(rawAfter) ? rawAfter : null;
+          if (afterRec && expectedPrev && !predecessorMatches(afterRec, expectedPrev)) {
+            syncLocalIfNewer(afterRec);
+            return { ok: false, reason: "stale_predecessor", latest: afterRec };
+          }
+        }
+        throw new Error("SESSION_COMMIT_CAS_CONFLICT");
+      }
+
+      const isPlainGetSetOnly =
+        !usesEdgeJournal && typeof extStore.setIfNewer !== "function";
+      if (isPlainGetSetOnly) {
+        if (!singleWorkerStore) {
+          throw new Error("SHARED_STORE_ATOMIC_COMMIT_REQUIRED");
+        }
+        const nowFenceMs = Date.now();
+        const activeFence = fencedPlainWrites.get(sid);
+        if (activeFence) {
+          if (activeFence.exp <= nowFenceMs) {
+            if (activeFence.timer) {
+              clearTimeout(activeFence.timer);
+              activeFence.timer = null;
+            }
+            if (fencedPlainWrites.get(sid) === activeFence) fencedPlainWrites.delete(sid);
+            if (typeof activeFence.resolve === "function") activeFence.resolve();
+          } else {
+            if (Date.now() >= commitDeadlineMs) {
+              throw mkCommitTimeout();
+            }
+            if (activeFence.tok && activeFence.tok.timedOut) {
+              triggerBoundedStoreReset();
+            }
+            try {
+              await awaitStoreDeadline(
+                activeFence.promise,
+                Math.min(commitDeadlineMs, Date.now() + storeOpTimeoutMs),
+                "SESSION_COMMIT_WRITE_FENCED"
+              );
+            } catch (fenceErr) {
+              if (fenceErr && fenceErr.code === "SESSION_COMMIT_WRITE_FENCED") {
+                triggerBoundedStoreReset();
+              }
+              throw fenceErr;
+            }
+          }
+        }
+      }
+
+      const nowReadMs = Date.now();
+      if (nowReadMs >= commitDeadlineMs) {
+        throw mkCommitTimeout();
+      }
+      const readDeadlineMs = Math.min(commitDeadlineMs, nowReadMs + storeOpTimeoutMs);
+      const readTimeoutLabel = commitDeadlineMs <= nowReadMs + storeOpTimeoutMs ? "SESSION_COMMIT_TIMEOUT" : "SESSION_STORE_TIMEOUT";
+      const rawStoreRec = await boundedExtGet(sessKey, readDeadlineMs, readTimeoutLabel);
+      const storeRec = isValidSessionSnap(rawStoreRec)
+        ? await resolveLatestStoredSession(sid, rawStoreRec, null, true, readDeadlineMs)
+        : null;
+      const liveRec = engine.exportSessionRecord(sid);
+      const pred = checkPredecessor(storeRec, liveRec);
+      if (!pred.matched) return { ok: false, reason: "stale_predecessor", latest: pred.latest };
+
+      const remTtlMs = pendingAdvance.exp - Date.now();
+      if (remTtlMs <= 0) return { ok: false, reason: "expired" };
+
+      if (usesEdgeJournal) {
+        if (!expectedPrev) {
+          return { ok: false, reason: "stale_predecessor", latest: storeRec || liveRec || null };
+        }
+        // Require a durable starting snapshot in ps:sess:<sid> before claiming/acknowledging a delta edge
+        // so another worker can always recover signing keyB64 + walk the edge even if the later head update fails.
+        if (!isValidSessionSnap(storeRec)) {
+          if (!isValidSessionSnap(liveRec)) {
+            return { ok: false, reason: "expired" };
+          }
+          const headTtlMs = Number(liveRec.exp || 0) - Date.now();
+          if (headTtlMs <= 0) {
+            return { ok: false, reason: "expired" };
+          }
+          let restoredHead = false;
+          try {
+            restoredHead = Boolean(
+              await runIndeterminateWrite((opOpts) => extStore.setIfNotExists(sessKey, liveRec, headTtlMs, opOpts), commitDeadlineMs)
+            );
+          } catch (restoreErr) {
+            if (restoreErr && (restoreErr.code === "SESSION_COMMIT_WRITE_TIMEOUT" || restoreErr.code === "SESSION_COMMIT_TIMEOUT" || restoreErr.code === "SHARED_STORE_WRITE_SATURATED")) throw restoreErr;
+            return { ok: false, reason: "expired" };
+          }
+          if (!restoredHead) {
+            const nowHeadMs = Date.now();
+            if (nowHeadMs >= commitDeadlineMs) {
+              throw mkCommitTimeout();
+            }
+            const headDl = Math.min(commitDeadlineMs, nowHeadMs + storeOpTimeoutMs);
+            const rawHead = await boundedExtGet(sessKey, headDl, "SESSION_STORE_TIMEOUT");
+            const resolvedHead = isValidSessionSnap(rawHead)
+              ? await resolveLatestStoredSession(sid, rawHead, null, true, headDl)
+              : null;
+            if (!resolvedHead) {
+              return { ok: false, reason: "expired" };
+            }
+            if (!predecessorMatches(resolvedHead, expectedPrev)) {
+              syncLocalIfNewer(resolvedHead);
+              return { ok: false, reason: "stale_predecessor", latest: resolvedHead };
+            }
+          }
+          if (pendingAdvance.exp <= Date.now()) {
+            return { ok: false, reason: "expired" };
+          }
+        }
+        // Bound durable journal records per session (<= MAX_EDGE_JOURNAL_RECORDS compact delta entries;
+        // stores with compareAndSet bypass the edge journal altogether with O(1) records per session).
+        const curSteps = Math.max(
+          Number(expectedPrev.journalSteps || 0),
+          Number((storeRec && storeRec.journalSteps) || 0),
+          Number((liveRec && liveRec.journalSteps) || 0)
+        );
+        if (curSteps >= MAX_EDGE_JOURNAL_RECORDS) {
+          return { ok: false, reason: "journal_limit" };
+        }
+        const nextSteps = curSteps + 1;
+        const journalExhausted = nextSteps >= MAX_EDGE_JOURNAL_RECORDS;
+        const nextRecord = {
+          ...pendingAdvance,
+          journalSteps: nextSteps,
+          ...(journalExhausted ? { journalExhausted: true } : {}),
+        };
+        // Compact transition edge record: never duplicate signing keyB64 across journal entries.
+        const edgeRecord = {
+          sessionId: sid,
+          lastSeq: nextRecord.lastSeq,
+          canary: nextRecord.canary,
+          exp: nextRecord.exp,
+          journalSteps: nextSteps,
+          ...(journalExhausted ? { journalExhausted: true } : {}),
+        };
+        // Atomically claim the immutable predecessor->successor transition edge.
+        // Once setIfNotExists confirms the edge claim while live, that edge IS the durable commit point;
+        // a failed head update becomes repairable on subsequent lookups instead of stranding the client.
+        // If setIfNotExists itself throws or cannot be confirmed, let it propagate (fail closed).
+        const edgeTtlMs = nextRecord.exp - Date.now();
+        if (edgeTtlMs <= 0) {
+          return { ok: false, reason: "expired" };
+        }
+        const edgeKey = edgeKeyFor(sid, expectedPrev.lastSeq, expectedPrev.canary);
+        const claimedEdge = await runIndeterminateWrite(
+          (opOpts) => extStore.setIfNotExists(edgeKey, edgeRecord, edgeTtlMs, opOpts),
+          commitDeadlineMs
+        );
+        if (!claimedEdge) {
+          const nowEdgeMs = Date.now();
+          if (nowEdgeMs >= commitDeadlineMs) {
+            throw mkCommitTimeout();
+          }
+          const edgeDl = Math.min(commitDeadlineMs, nowEdgeMs + storeOpTimeoutMs);
+          const existingEdge = await boundedExtGet(edgeKey, edgeDl, "SESSION_STORE_TIMEOUT");
+          const baseSnap = isValidSessionSnap(storeRec) ? storeRec : (isValidSessionSnap(liveRec) ? liveRec : null);
+          const mergedEdge = isValidSessionSnap(existingEdge)
+            ? (baseSnap ? mergeJournalEdge(baseSnap, existingEdge) : existingEdge)
+            : null;
+          const latest = mergedEdge ? await resolveLatestStoredSession(sid, mergedEdge, null, true, edgeDl) : null;
+          if (latest) {
+            syncLocalIfNewer(latest);
+            // Schedule optional head repair outside the per-session commit queue so a stalled
+            // head write never blocks later requests on this worker.
+            scheduleHeadMaintenance(sid, latest, null);
+          }
+          return { ok: false, reason: "stale_predecessor", latest };
+        }
+        // Recheck expiration after async edge claim confirms: never acknowledge or retain an expired transition.
+        if (nextRecord.exp <= Date.now()) {
+          const delFn = typeof extStore.delete === "function" ? extStore.delete : (typeof extStore.del === "function" ? extStore.del : null);
+          if (delFn) {
+            const delDl = Math.min(commitDeadlineMs, Date.now() + Math.min(storeOpTimeoutMs, 250));
+            try {
+              await boundedExtWrite((opOpts) => delFn.call(extStore, edgeKey, opOpts), delDl, "SESSION_EDGE_CLEANUP_TIMEOUT");
+            } catch {}
+          }
+          return { ok: false, reason: "expired" };
+        }
+        // Durable commit confirmed while live (starting head + edge claim are both durable):
+        // update local state and run head update/repair in bounded background maintenance so
+        // stalled head writes never block request acknowledgement or the per-session commit queue.
+        syncLocalIfNewer(nextRecord);
+        scheduleHeadMaintenance(sid, nextRecord, expectedPrev);
+        if (nextRecord.exp <= Date.now()) {
+          return { ok: false, reason: "expired" };
+        }
+        return {
+          ok: true,
+          record: nextRecord,
+          rehandshakeAfter: journalExhausted,
+        };
+      }
+
+      if (typeof extStore.setIfNewer === "function") {
+        const stored = await runIndeterminateWrite(
+          (opOpts) => extStore.setIfNewer(sessKey, pendingAdvance, remTtlMs, expectedPrev, opOpts),
+          commitDeadlineMs
+        );
+        const committed =
+          stored === true ||
+          (isValidSessionSnap(stored) &&
+            Number(stored.lastSeq || 0) === Number(pendingAdvance.lastSeq || 0) &&
+            String(stored.canary || "") === String(pendingAdvance.canary || ""));
+        if (!committed) {
+          if (isValidSessionSnap(stored)) {
+            syncLocalIfNewer(stored);
+            return { ok: false, reason: "stale_predecessor", latest: stored };
+          }
+          const nowAfterMs = Date.now();
+          if (nowAfterMs >= commitDeadlineMs) {
+            throw mkCommitTimeout();
+          }
+          const after = await boundedExtGet(
+            sessKey,
+            Math.min(commitDeadlineMs, nowAfterMs + storeOpTimeoutMs),
+            "SESSION_STORE_TIMEOUT"
+          );
+          if (isValidSessionSnap(after)) {
+            syncLocalIfNewer(after);
+            return { ok: false, reason: "stale_predecessor", latest: after };
+          }
+          return { ok: false, reason: "missing_head", latest: null };
+        }
+        if (pendingAdvance.exp <= Date.now()) {
+          return { ok: false, reason: "expired" };
+        }
+        syncLocalIfNewer(pendingAdvance);
+        return { ok: true, record: pendingAdvance };
+      }
+
+      if (!singleWorkerStore) {
+        throw new Error("SHARED_STORE_ATOMIC_COMMIT_REQUIRED");
+      }
+      // Do not start a plain write if the commit deadline already expired during prior reads,
+      // and wait for any in-flight transport reset to hand off before starting a new write.
+      const preResetPlainMs = Date.now();
+      if (isExpired() || preResetPlainMs >= commitDeadlineMs) {
+        throw mkCommitTimeout();
+      }
+      if (storeResetInFlight) {
+        const resetWaitDl = Math.min(commitDeadlineMs, preResetPlainMs + storeOpTimeoutMs);
+        await waitForStoreResetGate(resetWaitDl, "SESSION_COMMIT_WRITE_TIMEOUT", MAX_PENDING_SHARED_WRITES, "SHARED_STORE_WRITE_SATURATED");
+      }
+      const nowPlainWriteMs = Date.now();
+      if (isExpired() || nowPlainWriteMs >= commitDeadlineMs) {
+        throw mkCommitTimeout();
+      }
+      if (inFlightSharedWriteOps.size >= MAX_PENDING_SHARED_WRITES) {
+        triggerBoundedStoreReset();
+        throw Object.assign(new Error("SHARED_STORE_WRITE_SATURATED"), {
+          code: "SHARED_STORE_WRITE_SATURATED",
+          retryable: true,
+          statusCode: 503,
+        });
+      }
+      const plainWriteTtlMs = pendingAdvance.exp - nowPlainWriteMs;
+      if (plainWriteTtlMs <= 0) {
+        return { ok: false, reason: "expired" };
+      }
+      const plainWriteDeadlineMs = Math.min(commitDeadlineMs, nowPlainWriteMs + storeOpTimeoutMs);
+      // Fence unconditional get/set writes per session until the in-flight write definitively settles
+      // or the fenced session itself expires (handled via per-fence expiry timer without full scans).
+      let resolveFence;
+      const fenceDoneP = new Promise((r) => { resolveFence = r; });
+      const writeAc = typeof AbortController === "function" ? new AbortController() : null;
+      const writeOpts = writeAc ? { signal: writeAc.signal } : undefined;
+      const rawWriteP = Promise.resolve().then(() => extStore.set(sessKey, pendingAdvance, plainWriteTtlMs, writeOpts));
+      const fence = { promise: fenceDoneP, exp: pendingAdvance.exp, timer: null, tok: null, resolve: resolveFence };
+      const writeTok = {
+        gen: storeTransportGen,
+        timedOut: false,
+        retired: false,
+        abort: (reason) => { if (writeAc && !writeAc.signal.aborted) { try { writeAc.abort(reason); } catch {} } },
+        retire: null,
+      };
+      fence.tok = writeTok;
+      const releaseWriteSlot = () => {
+        inFlightPlainWriteOps.delete(writeTok);
+        inFlightSharedWriteOps.delete(writeTok);
+      };
+      const clearFenceOnly = () => {
+        if (fence.timer) {
+          clearTimeout(fence.timer);
+          fence.timer = null;
+        }
+        if (fencedPlainWrites.get(sid) === fence) fencedPlainWrites.delete(sid);
+        resolveFence();
+      };
+      const retireAndRemoveFence = () => {
+        releaseWriteSlot();
+        clearFenceOnly();
+      };
+      writeTok.retire = retireAndRemoveFence;
+      inFlightPlainWriteOps.add(writeTok);
+      inFlightSharedWriteOps.add(writeTok);
+      // Node.js timers clamp delays at 2,147,483,647 ms (~24.9 days); recheck fence.exp and rearm
+      // so a live multi-week session never loses its write fence prematurely before actual expiry.
+      // When the session expires, clear ONLY the per-session fence while keeping the underlying
+      // write slot reserved until rawWriteP settles or reset() confirms retirement.
+      const armFenceExpiryTimer = () => {
+        const remExpMs = fence.exp - Date.now();
+        if (remExpMs <= 0) {
+          clearFenceOnly();
+          return;
+        }
+        fence.timer = setTimeout(() => {
+          fence.timer = null;
+          if (fencedPlainWrites.get(sid) !== fence) return;
+          armFenceExpiryTimer();
+        }, Math.min(2147483647, remExpMs));
+        if (typeof fence.timer.unref === "function") fence.timer.unref();
+      };
+      fencedPlainWrites.set(sid, fence);
+      armFenceExpiryTimer();
+      rawWriteP.then(retireAndRemoveFence, retireAndRemoveFence);
+      try {
+        await awaitStoreDeadline(rawWriteP, plainWriteDeadlineMs, "SESSION_COMMIT_WRITE_TIMEOUT");
+      } catch (writeErr) {
+        if (writeErr && writeErr.code === "SESSION_COMMIT_WRITE_TIMEOUT") {
+          markOpTimedOut(writeTok, writeErr, inFlightPlainWriteOps, inFlightSharedWriteOps);
+        }
+        throw writeErr;
+      }
+      if (pendingAdvance.exp <= Date.now()) {
+        return { ok: false, reason: "expired" };
+      }
+      syncLocalIfNewer(pendingAdvance);
+      return { ok: true, record: pendingAdvance };
+    });
+  };
+  const MAX_CONFIRMED_SHARED_NONCES = Math.max(4096, (engine.maxSessions || 10000) * 4);
+  const MAX_PENDING_SHARED_NONCES =
+    Number.isInteger(options.maxPendingSharedNonces) && options.maxPendingSharedNonces > 0
+      ? options.maxPendingSharedNonces
+      : MAX_CONFIRMED_SHARED_NONCES;
+  const MAX_BURN_RESERVE_NONCES = Math.min(2048, Math.max(1, Math.ceil(MAX_PENDING_SHARED_NONCES / 4)));
+  const isSharedNonceConfirmed = (k, nowMs) => {
+    const exp = confirmedSharedNonces.get(k);
+    if (!exp) return false;
+    if (exp <= nowMs) {
+      confirmedSharedNonces.delete(k);
+      return false;
+    }
+    return true;
+  };
+  const markSharedNonceConfirmed = (k, expMs) => {
+    unknownSharedNonces.delete(k);
+    confirmedExistingSharedNonces.delete(k);
+    if (confirmedSharedNonces.has(k)) confirmedSharedNonces.delete(k);
+    confirmedSharedNonces.set(k, expMs);
+    while (confirmedSharedNonces.size > MAX_CONFIRMED_SHARED_NONCES) {
+      const oldest = confirmedSharedNonces.keys().next().value;
+      if (oldest === undefined) break;
+      confirmedSharedNonces.delete(oldest);
+    }
+  };
+  const isSharedNonceExisting = (k, nowMs) => {
+    const exp = confirmedExistingSharedNonces.get(k);
+    if (!exp) return false;
+    if (exp <= nowMs) {
+      confirmedExistingSharedNonces.delete(k);
+      return false;
+    }
+    return true;
+  };
+  const markSharedNonceExisting = (k, expMs) => {
+    unknownSharedNonces.delete(k);
+    if (confirmedExistingSharedNonces.has(k)) confirmedExistingSharedNonces.delete(k);
+    confirmedExistingSharedNonces.set(k, expMs);
+    while (confirmedExistingSharedNonces.size > MAX_CONFIRMED_SHARED_NONCES) {
+      const oldest = confirmedExistingSharedNonces.keys().next().value;
+      if (oldest === undefined) break;
+      confirmedExistingSharedNonces.delete(oldest);
+    }
+  };
+  const isSharedNonceUnknown = (k, nowMs) => {
+    const exp = unknownSharedNonces.get(k);
+    if (!exp) return false;
+    if (exp <= nowMs) {
+      unknownSharedNonces.delete(k);
+      return false;
+    }
+    return true;
+  };
+  const markSharedNonceUnknown = (k, expMs) => {
+    if (unknownSharedNonces.has(k)) unknownSharedNonces.delete(k);
+    unknownSharedNonces.set(k, expMs);
+    while (unknownSharedNonces.size > MAX_CONFIRMED_SHARED_NONCES) {
+      const oldest = unknownSharedNonces.keys().next().value;
+      if (oldest === undefined) break;
+      unknownSharedNonces.delete(oldest);
+    }
+  };
   if (extStore && !engine.hasPersistentSecret) {
     throw new Error(
       "ProxySnare options.store requires a shared persistent 'secret' (or PROXYSNARE_SECRET / signingKeyPair) across workers"
+    );
+  }
+  if (extStore && (!hasAtomicStoreCommit || !hasAtomicNonceClaim) && !singleWorkerStore) {
+    throw new Error(
+      "ProxySnare options.store requires atomic conditional primitives (compareAndSet or setIfNotExists, optionally with setIfNewer) for multi-worker mode; pass singleWorkerStore: true only for single-worker deployments"
+    );
+  }
+  const hasStoreRecoveryPath = Boolean(
+    extStore &&
+    (typeof extStore.reset === "function" || extStore.supportsAbortSignal === true)
+  );
+  if (extStore && !hasStoreRecoveryPath) {
+    throw new Error(
+      "ProxySnare options.store requires a stalled-operation recovery path: implement reset() to retire stalled operations so they can no longer write, or set supportsAbortSignal: true when every slot-reserving operation (get, set, setIfNotExists, setIfNewer, compareAndSet, and optional delete/del) honors opts.signal by cancelling and settling"
     );
   }
   const clientRules = engine.serializeProtectedPathsForClient();
@@ -396,11 +1611,7 @@ function createProxySnareMiddleware(options = {}) {
   const encodeDynamicBootParts = needDynamicBoot
     ? (bootObj) => {
         if (guardPrefixBuf && guardSuffixBuf) {
-          const bootLit = JSON.stringify(bootObj || null)
-            .replace(/</g, "\\u003c")
-            .replace(/>/g, "\\u003e")
-            .replace(/&/g, "\\u0026")
-            .replace(/[\u0080-\uffff]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+          const bootLit = escapeInlineJson(bootObj || null);
           const midBuf = Buffer.from(bootLit, "utf8");
           return { parts: [guardPrefixBuf, midBuf, guardSuffixBuf], byteLength: guardPrefixBuf.length + midBuf.length + guardSuffixBuf.length };
         }
@@ -491,6 +1702,7 @@ function createProxySnareMiddleware(options = {}) {
     let pathname;
     if (typeof cachedPath === "string") {
       pathname = cachedPath;
+      isCleanAscii = cleanRawPathCache.has(req);
     } else {
       const rawPathOnly = qIdxUrl >= 0 ? urlStr.slice(0, qIdxUrl) : urlStr;
       if (CLEAN_ASCII_PATH_RE.test(rawPathOnly)) {
@@ -507,10 +1719,13 @@ function createProxySnareMiddleware(options = {}) {
     let _trustCache = null;
     const getTrustInfo = () => {
       if (!_trustCache) {
-        const remoteRaw = String(req?.socket?.remoteAddress || req?.ip || "").trim();
+        const socketRemote = String(req?.socket?.remoteAddress || "").trim();
+        const remoteRaw = socketRemote || String(req?.ip || "").trim();
         const expressTrustsProxy = Boolean(req?.app && typeof req.app.get === "function" && req.app.get("trust proxy"));
         const remoteInTrustedProxies = Boolean(remoteRaw && engine.trustedProxies.size > 0 && engine.trustedProxies.has(remoteRaw));
-        const fromTrustedProxy = engine.trustedProxies.size > 0 ? remoteInTrustedProxies : expressTrustsProxy;
+        const fromTrustedProxy = engine.trustedProxies.size > 0
+          ? remoteInTrustedProxies
+          : isExpressPeerTrusted(req, socketRemote);
         _trustCache = { expressTrustsProxy, remoteInTrustedProxies, fromTrustedProxy };
       }
       return _trustCache;
@@ -691,15 +1906,31 @@ function createProxySnareMiddleware(options = {}) {
         }
         if (extStore && bootRes.tokenId) {
           const bKey = `ps:bt:${bootRes.tokenId}`;
-          const seen = typeof extStore.setIfNotExists === "function"
-            ? !(await extStore.setIfNotExists(bKey, 1, Math.max(60_000, engine.bootTokenTtlMs)))
-            : Boolean(await extStore.get(bKey));
-          if (seen) {
+          const btTtl = Math.max(60_000, engine.bootTokenTtlMs);
+          const bootClaimDeadlineMs = Date.now() + storeOpTimeoutMs;
+          let claimed = false;
+          if (typeof extStore.setIfNotExists === "function") {
+            claimed = Boolean(
+              await boundedExtWrite((opOpts) => extStore.setIfNotExists(bKey, 1, btTtl, opOpts), bootClaimDeadlineMs, "BOOT_TOKEN_CLAIM_TIMEOUT")
+            );
+          } else if (typeof extStore.compareAndSet === "function") {
+            claimed = Boolean(
+              await boundedExtWrite((opOpts) => extStore.compareAndSet(bKey, null, 1, btTtl, opOpts), bootClaimDeadlineMs, "BOOT_TOKEN_CLAIM_TIMEOUT")
+            );
+          } else if (singleWorkerStore) {
+            const seen = Boolean(
+              await boundedExtGet(bKey, bootClaimDeadlineMs, "BOOT_TOKEN_CLAIM_TIMEOUT")
+            );
+            if (!seen) {
+              await boundedExtWrite((opOpts) => extStore.set(bKey, 1, btTtl, opOpts), bootClaimDeadlineMs, "BOOT_TOKEN_CLAIM_TIMEOUT");
+              claimed = true;
+            }
+          } else {
+            throw new Error("SHARED_STORE_ATOMIC_BOOT_CLAIM_REQUIRED");
+          }
+          if (!claimed) {
             sendJson(res, 403, { ok: false, error: "BOOT_TOKEN_REPLAYED_OR_INVALID" }, {}, false, req);
             return true;
-          }
-          if (typeof extStore.setIfNotExists !== "function") {
-            await extStore.set(bKey, 1, Math.max(60_000, engine.bootTokenTtlMs));
           }
         }
         bootChallenge = bootRes.challenge || "";
@@ -752,6 +1983,10 @@ function createProxySnareMiddleware(options = {}) {
           sendJson(res, 403, errPayload);
           return true;
         }
+        if (enforcing && engine.blockCdpActive && bv && bv.cdpActive === true) {
+          sendJson(res, 403, { ok: false, error: "CDP_ACTIVE_DENIED" });
+          return true;
+        }
       }
 
       // HTTP /handshake ALWAYS enforces ephemeral ECDH P-256 (PS_ECDH_V2) — ZERO plaintext sessionKeyHex on the wire!
@@ -770,14 +2005,69 @@ function createProxySnareMiddleware(options = {}) {
         ? sha256Hex(`${typeof hsBody.guardHash === "string" ? hsBody.guardHash : ""}|${hsBody.cdpActive === true ? "1" : "0"}|${bpDigest}`)
         : "";
 
-      const sess = engine.issueSession({
+      const issuePayload = {
         ip,
         userAgent: ua,
         origin: req.headers["origin"] || "",
         clientPubB64: hsBody.clientPubB64,
         bootToken: typeof hsBody.bootToken === "string" ? hsBody.bootToken : "",
         hsBind,
-      });
+      };
+      let sess = engine.issueSession(issuePayload);
+      if (!sess && usesEdgeJournal && extStore && typeof engine._listLocalSessionIds === "function") {
+        // Reconcile locally cached sessions against durable journal state before rejecting at capacity,
+        // bounding total store reads (including journal edge walks) per handshake and resuming from a
+        // rotating cursor so later handshakes continue without restarting or evicting live sessions.
+        const MAX_RECLAIM_STORE_READS = 256;
+        const scanLimit = Math.min(engine.maxSessions, MAX_RECLAIM_STORE_READS);
+        const startCursor = reclaimScanCursor;
+        const startEpoch = reclaimScanEpoch;
+        const candidates = engine._listLocalSessionIds(scanLimit, startCursor);
+        const readBudget = { remaining: MAX_RECLAIM_STORE_READS };
+        const reclaimDeadlineMs = Date.now() + storeOpTimeoutMs;
+        let reclaimedAny = false;
+        let completedCandidates = 0;
+        for (const candSid of candidates) {
+          if (readBudget.remaining <= 0 || Date.now() >= reclaimDeadlineMs) break;
+          try {
+            readBudget.remaining -= 1;
+            const rawSnap = await boundedExtGet(`ps:sess:${candSid}`, reclaimDeadlineMs, "SESSION_STORE_TIMEOUT");
+            const resolved = isValidSessionSnap(rawSnap)
+              ? await resolveLatestStoredSession(candSid, rawSnap, readBudget, true, reclaimDeadlineMs)
+              : { snap: null, budgetExhausted: false };
+            const latest = resolved.snap;
+            if (latest && (latest.journalExhausted || Number(latest.journalSteps || 0) >= MAX_EDGE_JOURNAL_RECORDS)) {
+              // Recheck that the candidate is still locally cached and matches the durable snapshot
+              // before reclaiming, so a concurrent handshake cannot import an evicted candidate and evict a live session.
+              const curCached = engine.exportSessionRecord(candSid);
+              if (
+                curCached &&
+                curCached.sessionId === latest.sessionId &&
+                (!curCached.keyB64 || !latest.keyB64 || curCached.keyB64 === latest.keyB64) &&
+                Number(latest.lastSeq || 0) >= Number(curCached.lastSeq || 0)
+              ) {
+                engine.importSessionRecord({ ...latest, journalExhausted: true });
+                completedCandidates += 1;
+                reclaimedAny = true;
+                break;
+              }
+            }
+            if (resolved.budgetExhausted) break;
+            completedCandidates += 1;
+          } catch (reclaimErr) {
+            completedCandidates += 1;
+            // Keep unverified candidate protected when durable lookup fails or times out.
+            if (reclaimErr && (reclaimErr.code === "SESSION_STORE_TIMEOUT" || reclaimErr.code === "SHARED_STORE_READ_SATURATED")) break;
+          }
+        }
+        if (reclaimScanEpoch === startEpoch && completedCandidates > 0) {
+          reclaimScanCursor = (startCursor + completedCandidates) % Math.max(1, engine.maxSessions);
+          reclaimScanEpoch += 1;
+        }
+        if (reclaimedAny) {
+          sess = engine.issueSession(issuePayload);
+        }
+      }
       if (!sess) {
         sendJson(res, 503, { ok: false, error: "SESSION_CAPACITY_EXCEEDED" });
         return true;
@@ -788,7 +2078,35 @@ function createProxySnareMiddleware(options = {}) {
       }
       if (extStore && sess.sessionId) {
         const snap = engine.exportSessionRecord(sess.sessionId);
-        if (snap) await extStore.set(`ps:sess:${sess.sessionId}`, snap, engine.sessionTtlMs);
+        if (!snap || !Number.isFinite(snap.exp) || snap.exp <= Date.now()) {
+          if (typeof engine._deleteLocalSessionRecord === "function") {
+            engine._deleteLocalSessionRecord(sess.sessionId, snap ? snap.keyB64 : undefined);
+          }
+          throw Object.assign(new Error("SESSION_STORE_TIMEOUT"), {
+            code: "SESSION_STORE_TIMEOUT",
+            retryable: true,
+            statusCode: 503,
+          });
+        }
+        try {
+          await boundedExtWrite(
+            (opOpts) => extStore.set(`ps:sess:${sess.sessionId}`, snap, engine.sessionTtlMs, opOpts),
+            Date.now() + storeOpTimeoutMs,
+            "SESSION_STORE_TIMEOUT"
+          );
+          if (!Number.isFinite(snap.exp) || snap.exp <= Date.now()) {
+            throw Object.assign(new Error("SESSION_STORE_TIMEOUT"), {
+              code: "SESSION_STORE_TIMEOUT",
+              retryable: true,
+              statusCode: 503,
+            });
+          }
+        } catch (persistErr) {
+          if (typeof engine._deleteLocalSessionRecord === "function") {
+            engine._deleteLocalSessionRecord(sess.sessionId, snap.keyB64);
+          }
+          throw persistErr;
+        }
       }
       sendJson(res, 200, { ok: true, ...sess }, { "Vary": "Origin, User-Agent" });
       return true;
@@ -842,6 +2160,8 @@ function createProxySnareMiddleware(options = {}) {
     let psSyntaxOk = false;
     let preGuaranteedLocal = 0;
     let awaitedExtStore = false;
+    let loadedExhaustedSnap = null;
+    let observedExhaustedSnap = null;
     const mayNeedExtStore = Boolean(extStore && req.headers?.["x-ps-session"]);
     const mayNeedUnprotPsCheck = !isProtected && methodHasBody && Boolean(req.headers?.["x-ps-session"]);
     if (mayNeedExtStore || mayNeedUnprotPsCheck) {
@@ -864,9 +2184,35 @@ function createProxySnareMiddleware(options = {}) {
         psSidHdr = String(preBodyHdrInfo.map["x-ps-session"] || "").trim();
         const allowBurnLookup = !preBodyHdrInfo.cliUa && !preBodyHdrInfo.isAiCrawler && (!methodHasBody || clWithinBurnCap);
         if (!(enforcingMode && preGuaranteedLocal >= engine.threshold) || allowBurnLookup) {
-          const snap = await extStore.get(`ps:sess:${psSidHdr}`);
+          const lookupDeadlineMs = Date.now() + storeOpTimeoutMs;
+          const rawSnap = await boundedExtGet(`ps:sess:${psSidHdr}`, lookupDeadlineMs, "SESSION_STORE_TIMEOUT");
+          const snap = isValidSessionSnap(rawSnap)
+            ? await resolveLatestStoredSession(psSidHdr, rawSnap, null, true, lookupDeadlineMs)
+            : null;
           awaitedExtStore = true;
-          if (snap) engine.importSessionRecord(snap);
+          if (snap) {
+            if (usesEdgeJournal && isValidSessionSnap(rawSnap) && Number(snap.lastSeq || 0) > Number(rawSnap.lastSeq || 0)) {
+              scheduleHeadMaintenance(psSidHdr, snap, rawSnap);
+            }
+            const curLive = engine.exportSessionRecord(psSidHdr);
+            const snapExhausted = Boolean(
+              snap.journalExhausted || Number(snap.journalSteps || 0) >= MAX_EDGE_JOURNAL_RECORDS
+            );
+            if (snapExhausted) {
+              observedExhaustedSnap = snap;
+            }
+            if (snapExhausted && !curLive) {
+              // Track exhausted durable snapshot without importing into live cache (avoids evicting live sessions)
+              // so cold workers enforce the same journal-limit outcome as warm workers.
+              loadedExhaustedSnap = snap;
+            } else if (
+              !curLive ||
+              Number(snap.lastSeq || 0) > Number(curLive.lastSeq || 0) ||
+              (snapExhausted && !curLive.journalExhausted)
+            ) {
+              engine.importSessionRecord(snap);
+            }
+          }
         }
       }
     }
@@ -974,6 +2320,7 @@ function createProxySnareMiddleware(options = {}) {
       now: inspectNowMs,
       rawHeaders: Array.isArray(req.rawHeaders) ? req.rawHeaders : null,
       getFromTrustedProxy: () => getTrustInfo().fromTrustedProxy,
+      getIsTrustworthyOrigin: () => isTrustworthyOriginRequest(req, getTrustInfo().fromTrustedProxy),
       precheckedProtected: isProtected,
       precomputedOverrideProtected: overrideProtected,
       precomputedPathname: pathname,
@@ -981,38 +2328,365 @@ function createProxySnareMiddleware(options = {}) {
       getNormIp: getClientIpLazy,
       precomputedHdrInfo: preBodyHdrInfo,
       bodySkipped,
+      deferSessionAdvance: Boolean(extStore),
+      deferTelemetry: Boolean(extStore),
     });
 
     // Multi-worker atomic single-use nonce claim to eliminate concurrent signed-request & blocked-valid-HMAC header-fixup replay races!
-    if (extStore && psSidHdr && (verdict.nextCanary || verdict._nonceBurned)) {
+    // Coalesce pending work while granting dispatch ownership to at most one non-repair caller, and confirm durable burns before completing local 403s.
+    const startSharedNonceClaim = (nKey, nowMs, isRepair = false, reserveForBurn = false) => {
+      if (isSharedNonceExisting(nKey, nowMs)) {
+        return { owner: false, promise: Promise.resolve(false) };
+      }
+      const existing = pendingSharedNonces.get(nKey);
+      if (existing) return { owner: false, promise: existing };
+      // If a prior underlying adapter write for this exact nonce key is still in flight, reuse its
+      // original bounded wait only while active; once timed out, fail fast with a retryable timeout
+      // and trigger reset without attaching unbounded new reactions to rawClaimP or granting ownership.
+      const existingInFlight = inFlightSharedNonceByKey.get(nKey);
+      if (existingInFlight) {
+        if (existingInFlight.timedOut) {
+          triggerBoundedStoreReset();
+          const tmoErr = Object.assign(new Error("SHARED_NONCE_CLAIM_TIMEOUT"), {
+            code: "SHARED_NONCE_CLAIM_TIMEOUT",
+            retryable: true,
+            statusCode: 503,
+          });
+          return { owner: false, promise: Promise.reject(tmoErr) };
+        }
+        if (existingInFlight.sharedWaitP) {
+          return { owner: false, promise: existingInFlight.sharedWaitP };
+        }
+        const retryErr = Object.assign(new Error("SHARED_NONCE_CLAIM_TIMEOUT"), {
+          code: "SHARED_NONCE_CLAIM_TIMEOUT",
+          retryable: true,
+          statusCode: 503,
+        });
+        return { owner: false, promise: Promise.reject(retryErr) };
+      }
+      const hadUnknownPrior = isSharedNonceUnknown(nKey, nowMs);
+      const cap = (isRepair || reserveForBurn)
+        ? MAX_PENDING_SHARED_NONCES + MAX_BURN_RESERVE_NONCES
+        : MAX_PENDING_SHARED_NONCES;
+      const claimDeadlineMs = Date.now() + storeOpTimeoutMs;
+      const nonceExpMs = nowMs + engine.nonceTtlMs;
+      const launchClaimOp = () => {
+        if (inFlightSharedNonceOps.size >= cap) {
+          triggerBoundedStoreReset();
+          return null;
+        }
+        const opAc = typeof AbortController === "function" ? new AbortController() : null;
+        const opOpts = opAc ? { signal: opAc.signal } : undefined;
+        const opToken = {
+          gen: storeTransportGen,
+          nKey,
+          timedOut: false,
+          retired: false,
+          rawClaimP: null,
+          sharedWaitP: null,
+          abort: (reason) => { if (opAc && !opAc.signal.aborted) { try { opAc.abort(reason); } catch {} } },
+        };
+        inFlightSharedNonceOps.add(opToken);
+        inFlightSharedNonceByKey.set(nKey, opToken);
+        const releaseOp = () => {
+          inFlightSharedNonceOps.delete(opToken);
+          if (inFlightSharedNonceByKey.get(nKey) === opToken) {
+            inFlightSharedNonceByKey.delete(nKey);
+          }
+        };
+        const rawClaimP = (async () => {
+          let c;
+          if (typeof extStore.setIfNotExists === "function") {
+            c = Boolean(await extStore.setIfNotExists(nKey, 1, engine.nonceTtlMs, opOpts));
+          } else if (typeof extStore.compareAndSet === "function") {
+            c = Boolean(await extStore.compareAndSet(nKey, null, 1, engine.nonceTtlMs, opOpts));
+          } else if (singleWorkerStore) {
+            const already = await extStore.get(nKey, opOpts);
+            if (already) {
+              c = false;
+            } else if (opToken.timedOut || opToken.retired || Date.now() >= claimDeadlineMs) {
+              // Prior get settled after request deadline or reset: skip starting set and reject as timeout
+              // so burn handlers cannot mistake a skipped write for a confirmed existing key.
+              if (!opToken.retired) unknownSharedNonces.delete(nKey);
+              const skipErr = new Error("SHARED_NONCE_CLAIM_TIMEOUT");
+              skipErr.code = "SHARED_NONCE_CLAIM_TIMEOUT";
+              skipErr.retryable = true;
+              skipErr.statusCode = 503;
+              skipErr._writeSkipped = true;
+              throw skipErr;
+            } else {
+              await extStore.set(nKey, 1, engine.nonceTtlMs, opOpts);
+              c = true;
+            }
+          } else {
+            throw new Error("SHARED_STORE_ATOMIC_NONCE_CLAIM_REQUIRED");
+          }
+          if (c) {
+            markSharedNonceConfirmed(nKey, nonceExpMs);
+          } else if (!opToken.retired && !opToken.timedOut) {
+            // Atomic conflict (or single-worker existing-key check) confirmed the nonce is already present
+            // in the shared store: cache positive existence with a conservative TTL separate from ownership
+            // so subsequent replays skip redundant store calls while never authorizing dispatch.
+            const conflictTtlMs = Math.max(1, Math.min(engine.nonceTtlMs, Math.min(5_000, Math.floor(engine.nonceTtlMs / 4))));
+            markSharedNonceExisting(nKey, Date.now() + conflictTtlMs);
+          } else if (!opToken.retired) {
+            unknownSharedNonces.delete(nKey);
+          }
+          return c;
+        })();
+        opToken.rawClaimP = rawClaimP;
+        // Keep the adapter concurrency slot reserved after timeout/abort until the underlying operation settles
+        // (via AbortSignal cancellation or completion) or extStore.reset() confirms it can no longer write.
+        rawClaimP.then(releaseOp, releaseOp);
+        const boundedP = awaitStoreDeadline(rawClaimP, claimDeadlineMs, "SHARED_NONCE_CLAIM_TIMEOUT").catch((err) => {
+          if (err && err.code === "SHARED_NONCE_CLAIM_TIMEOUT" && !err._writeSkipped) {
+            // Adapter may still complete the write later: retain unknown outcome rather than treating nonce as unclaimed.
+            markSharedNonceUnknown(nKey, nonceExpMs);
+            markOpTimedOut(opToken, err, inFlightSharedNonceOps);
+          }
+          throw err;
+        });
+        opToken.sharedWaitP = boundedP;
+        return { opToken, boundedP };
+      };
+      let p;
+      let opToken = null;
+      if (storeResetInFlight) {
+        p = (async () => {
+          await waitForStoreResetGate(claimDeadlineMs, "SHARED_NONCE_CLAIM_TIMEOUT", cap, "SHARED_NONCE_SATURATED");
+          if (isSharedNonceExisting(nKey, Date.now())) return false;
+          if (Date.now() >= claimDeadlineMs) {
+            throw Object.assign(new Error("SHARED_NONCE_CLAIM_TIMEOUT"), {
+              code: "SHARED_NONCE_CLAIM_TIMEOUT",
+              retryable: true,
+              statusCode: 503,
+              _writeSkipped: true,
+            });
+          }
+          const started = launchClaimOp();
+          if (!started) {
+            throw Object.assign(new Error("SHARED_NONCE_SATURATED"), {
+              code: "SHARED_NONCE_SATURATED",
+              retryable: true,
+              statusCode: 503,
+              _writeSkipped: true,
+            });
+          }
+          opToken = started.opToken;
+          return started.boundedP;
+        })();
+      } else {
+        // Enforce concurrency budget against active underlying adapter operations (not just active request
+        // timers) so timed-out requests never let unbounded background store writes pile up.
+        const started = launchClaimOp();
+        if (!started) return null;
+        opToken = started.opToken;
+        p = started.boundedP;
+      }
+      pendingSharedNonces.set(nKey, p);
+      const cleanupPending = () => {
+        if (pendingSharedNonces.get(nKey) === p) pendingSharedNonces.delete(nKey);
+        if (opToken && opToken.sharedWaitP === p) opToken.sharedWaitP = null;
+      };
+      p.then(cleanupPending, cleanupPending);
+      return { owner: !isRepair && !hadUnknownPrior, promise: p };
+    };
+    let onDetectEmitted = false;
+    const emitExtStoreDetect = () => {
+      if (onDetectEmitted || !extStore || !(verdict.blocked || verdict.score > 0) || typeof options.onDetect !== "function") return;
+      onDetectEmitted = true;
+      try {
+        const onDetectSid =
+          psSidHdr ||
+          String((preBodyHdrInfo && preBodyHdrInfo.map["x-ps-session"]) || req.headers?.["x-ps-session"] || "").trim() ||
+          null;
+        options.onDetect({
+          ...verdict,
+          ip: getClientIpLazy(),
+          method: String(req.method || "GET").toUpperCase(),
+          path: pathname,
+          sessionId: onDetectSid,
+        });
+      } catch {}
+    };
+    const localNonceAlreadyReplayed = verdict.reasons.some((r) => r.code === "REPEATER_NONCE_REPLAYED");
+    const pendingAdvance = (extStore && psSidHdr && !verdict.blocked && !localNonceAlreadyReplayed && verdict._pendingAdvance)
+      ? verdict._pendingAdvance
+      : null;
+    if (extStore && psSidHdr && (verdict.nextCanary || verdict._nonceBurned || localNonceAlreadyReplayed)) {
       const psNonceHdr = String((preBodyHdrInfo && preBodyHdrInfo.map["x-ps-nonce"]) || req.headers?.["x-ps-nonce"] || "").trim();
       if (/^[A-Za-z0-9_-]{8,64}$/.test(psNonceHdr)) {
         const nKey = `ps:nonce:${psSidHdr}:${psNonceHdr}`;
-        const claimed = typeof extStore.setIfNotExists === "function"
-          ? Boolean(await extStore.setIfNotExists(nKey, 1, engine.nonceTtlMs))
-          : !(await extStore.get(nKey)) && (await extStore.set(nKey, 1, engine.nonceTtlMs), true);
-        if (!claimed && !verdict.reasons.some((r) => r.code === "REPEATER_NONCE_REPLAYED")) {
-          verdict.reasons.push({ code: "REPEATER_NONCE_REPLAYED", weight: 10, detail: "Distributed single-use nonce already claimed on another worker" });
-          verdict.score += 10;
+        const nowClaimMs = Date.now();
+        if (localNonceAlreadyReplayed) {
           verdict.nextCanary = null;
           verdict.canaryAck = null;
           if (engine.mode !== "monitor") {
             verdict.blocked = true;
             verdict.ok = false;
           }
-          if (typeof options.onDetect === "function") {
+          if (!isSharedNonceConfirmed(nKey, nowClaimMs) && !isSharedNonceExisting(nKey, nowClaimMs)) {
+            const existingPending = pendingSharedNonces.get(nKey);
             try {
-              options.onDetect({ ...verdict, ip: getClientIpLazy(), method: req.method, path: pathname, sessionId: psSidHdr });
-            } catch {}
+              if (existingPending) {
+                await existingPending;
+              } else {
+                const repairClaim = startSharedNonceClaim(nKey, nowClaimMs, true);
+                if (!repairClaim) {
+                  throw Object.assign(new Error("SHARED_NONCE_REPAIR_SATURATED"), {
+                    code: "SHARED_NONCE_REPAIR_SATURATED",
+                    retryable: true,
+                    statusCode: 503,
+                  });
+                }
+                await repairClaim.promise;
+              }
+            } catch (repairErr) {
+              if (verdict.blocked) emitExtStoreDetect();
+              throw repairErr;
+            }
+          }
+        } else {
+          const mustConfirmDurableBurn = Boolean(verdict.blocked && verdict._nonceBurned);
+          const claim = startSharedNonceClaim(nKey, nowClaimMs, false, mustConfirmDurableBurn);
+          if (!claim) {
+            if (mustConfirmDurableBurn) {
+              // Never return a normal policy 403 when a locally burned valid proof cannot be durably burned
+              // across workers; propagate a retryable store error instead (CWE-294).
+              emitExtStoreDetect();
+              throw Object.assign(new Error("SHARED_NONCE_BURN_SATURATED"), {
+                code: "SHARED_NONCE_BURN_SATURATED",
+                retryable: true,
+                statusCode: 503,
+              });
+            }
+            verdict.reasons.push({ code: "SHARED_NONCE_STORE_SATURATED", weight: 10, detail: "Distributed single-use nonce claim table saturated; failing closed" });
+            verdict.score += 10;
+            verdict.nextCanary = null;
+            verdict.canaryAck = null;
+            if (engine.mode !== "monitor") {
+              verdict.blocked = true;
+              verdict.ok = false;
+              req.proxySnare = verdict;
+              emitExtStoreDetect();
+              throw Object.assign(new Error("SHARED_NONCE_STORE_SATURATED"), {
+                code: "SHARED_NONCE_STORE_SATURATED",
+                retryable: true,
+                statusCode: 503,
+              });
+            }
+          } else if (verdict.blocked) {
+            // Confirm durable cross-worker nonce burn BEFORE completing the local 403 so a valid-HMAC blocked
+            // request cannot be replayed on another worker; emit detection once even if the store rejects, then propagate.
+            try {
+              await claim.promise;
+            } catch (claimErr) {
+              emitExtStoreDetect();
+              throw claimErr;
+            }
+          } else {
+            try {
+              const storeClaimed = Boolean(await claim.promise);
+              const claimed = claim.owner && storeClaimed;
+              if (!claimed) {
+                verdict.reasons.push({ code: "REPEATER_NONCE_REPLAYED", weight: 10, detail: "Distributed single-use nonce already claimed on another worker" });
+                verdict.score += 10;
+                verdict.nextCanary = null;
+                verdict.canaryAck = null;
+                if (engine.mode !== "monitor") {
+                  verdict.blocked = true;
+                  verdict.ok = false;
+                }
+              }
+            } catch (claimErr) {
+              verdict.nextCanary = null;
+              verdict.canaryAck = null;
+              if (engine.mode === "monitor") {
+                const errCode = claimErr && typeof claimErr.code === "string" ? claimErr.code : "SHARED_NONCE_STORE_ERROR";
+                verdict.reasons.push({
+                  code: errCode,
+                  weight: 10,
+                  detail: claimErr && claimErr.message ? String(claimErr.message) : "Distributed single-use nonce claim failed in monitor mode",
+                });
+                verdict.score += 10;
+              } else {
+                emitExtStoreDetect();
+                if (!verdict.blocked) throw claimErr;
+              }
+            }
           }
         }
       }
-      if (!verdict.blocked && verdict.nextCanary) {
-        const updated = engine.exportSessionRecord(psSidHdr);
-        if (updated) await extStore.set(`ps:sess:${psSidHdr}`, updated, engine.sessionTtlMs);
+      if (!verdict.blocked && verdict.nextCanary && pendingAdvance) {
+        let commitRes;
+        try {
+          commitRes = await commitSessionTransition(psSidHdr, pendingAdvance);
+        } catch (commitErr) {
+          verdict.nextCanary = null;
+          verdict.canaryAck = null;
+          emitExtStoreDetect();
+          throw commitErr;
+        }
+        if (commitRes && commitRes.ok && commitRes.record) {
+          verdict.nextCanary = commitRes.record.canary;
+          verdict.canaryAck = `${psSidHdr.slice(0, 8)}:${commitRes.record.lastSeq}`;
+          if (commitRes.rehandshakeAfter) {
+            verdict.rehandshakeRecommended = true;
+          }
+        } else {
+          verdict.nextCanary = null;
+          verdict.canaryAck = null;
+          if (commitRes && (commitRes.reason === "expired" || commitRes.reason === "journal_limit" || commitRes.reason === "missing_head")) {
+            verdict.reasons.push({
+              code: "REPEATER_SESSION_UNKNOWN_OR_EXPIRED",
+              weight: 8,
+              detail:
+                commitRes.reason === "journal_limit"
+                  ? "Session reached bounded durable journal capacity; re-handshake required"
+                  : commitRes.reason === "missing_head"
+                    ? "Session record missing from shared store; re-handshake required"
+                    : "Session expired before durable transition commit; re-handshake required",
+            });
+            verdict.score += 8;
+            verdict.rehandshakeRecommended = true;
+          } else {
+            verdict.reasons.push({
+              code: "REPEATER_CANARY_MISMATCH",
+              weight: 8,
+              detail: "Session state advanced concurrently before durable transition commit",
+            });
+            verdict.score += 8;
+          }
+          if (engine.mode !== "monitor") {
+            verdict.blocked = true;
+            verdict.ok = false;
+          }
+        }
       }
     }
-    req.proxySnare = verdict;
+    if (loadedExhaustedSnap || observedExhaustedSnap) {
+      verdict.nextCanary = null;
+      verdict.canaryAck = null;
+      verdict.rehandshakeRecommended = true;
+      if (
+        !verdict.reasons.some(
+          (r) => r.code === "REPEATER_SESSION_UNKNOWN_OR_EXPIRED" || r.code === "REPEATER_UNKNOWN_OR_EXPIRED_SESSION"
+        )
+      ) {
+        verdict.reasons.push({
+          code: "REPEATER_SESSION_UNKNOWN_OR_EXPIRED",
+          weight: 8,
+          detail: "Session reached bounded durable journal capacity; re-handshake required",
+        });
+        verdict.score += 8;
+      }
+      if (engine.mode !== "monitor") {
+        verdict.blocked = true;
+        verdict.ok = false;
+      }
+    }
+    emitExtStoreDetect();
+    req.proxySnare = { ...verdict };
 
     if (exposeDebugHeaders) {
       if (!isReverseProxy) res.setHeader("X-ProxySnare-Score", String(verdict.score));
@@ -1033,7 +2707,7 @@ function createProxySnareMiddleware(options = {}) {
     }
 
     if (verdict.blocked) {
-      const extra = {};
+      const extra = { "X-PS-Denied": "1" };
       if (verdict.rehandshakeRecommended) extra["X-PS-Rehandshake"] = "1";
       if (verdict.redirectGetHint) extra["X-PS-Redirect-Get"] = "1";
       const body = exposeDebugHeaders
@@ -1104,12 +2778,17 @@ function createProxySnareMiddleware(options = {}) {
   }
 
   function handle(req, res, next) {
+    const isHead = String(req?.method || "").toUpperCase() === "HEAD";
     return handleInner(req, res, next).catch((err) => {
+      if (err && err.statusCode === 503 && err.retryable === true && typeof err.code === "string") {
+        sendJson(res, 503, { ok: false, error: err.code }, { "Retry-After": "1" }, isHead, req);
+        return true;
+      }
       if (typeof next === "function") {
         next(err);
         return true;
       }
-      sendJson(res, 500, { ok: false, error: "INTERNAL_ERROR" }, {}, false, req);
+      sendJson(res, 500, { ok: false, error: "INTERNAL_ERROR" }, {}, isHead, req);
       return true;
     });
   }
@@ -1119,10 +2798,11 @@ function createProxySnareMiddleware(options = {}) {
   handle.guardSri = guardSri;
   handle.guardVersion = guardVersion;
   handle.guardHash = expectedGuardHash;
-  handle._setPrePath = (req, p) => { prePathCache.set(req, p); };
-  handle._getPrePath = (req) => prePathCache.get(req);
-  handle._setCleanRawPath = (req, p) => { cleanRawPathCache.set(req, p); };
-  handle._getCleanRawPath = (req) => cleanRawPathCache.get(req);
+  Object.defineProperty(handle, "_setPrePath", { value: (req, p) => { prePathCache.set(req, p); }, enumerable: false });
+  Object.defineProperty(handle, "_getPrePath", { value: (req) => prePathCache.get(req), enumerable: false });
+  Object.defineProperty(handle, "_setCleanRawPath", { value: (req, p) => { cleanRawPathCache.set(req, p); }, enumerable: false });
+  Object.defineProperty(handle, "_getCleanRawPath", { value: (req) => cleanRawPathCache.get(req), enumerable: false });
+  Object.defineProperty(handle, "_staticGuardJs", { value: staticGuardJs, enumerable: false });
   handle.captureRawBody = (req, _res, buf) => {
     if (buf) req.rawBody = Buffer.from(buf);
   };
@@ -1659,7 +3339,7 @@ function createProxySnareServer(options = {}) {
                     canaryAck: null,
                     rehandshakeRecommended: false,
                     method: req.method,
-                    path: normalizePathname(req.url || "/"),
+                    path: middleware._getPrePath(req) || normalizePathname(req.url || "/"),
                     ip: middleware.engine.extractClientIp(req),
                     sessionId: null,
                   });
@@ -1668,7 +3348,7 @@ function createProxySnareServer(options = {}) {
               const errBody = exposeDebugHeaders
                 ? { ok: false, error: "REPEATER_OR_PROXY_BLOCKED", reasons: ["REPEATER_PROOF_MISSING"] }
                 : { ok: false, error: "REPEATER_OR_PROXY_BLOCKED" };
-              sendJson(res, 403, errBody);
+              sendJson(res, 403, errBody, { "X-PS-Denied": "1" });
               upRes.destroy();
               return;
             }
@@ -1697,7 +3377,7 @@ function createProxySnareServer(options = {}) {
                     canaryAck: null,
                     rehandshakeRecommended: false,
                     method: req.method,
-                    path: normalizePathname(req.url || "/"),
+                    path: middleware._getPrePath(req) || normalizePathname(req.url || "/"),
                     ip: middleware.engine.extractClientIp(req),
                     sessionId: null,
                   });
@@ -1908,10 +3588,13 @@ function createProxySnareServer(options = {}) {
       return new Promise((resolve, reject) => {
         const onErr = (err) => reject(err);
         server.once("error", onErr);
-        server.listen(port, host, () => {
+        const rawHost = String(host || "127.0.0.1").trim();
+        const listenHost = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
+        server.listen(port, listenHost, () => {
           server.removeListener("error", onErr);
           const addr = server.address();
-          resolve(`http://${host}:${addr.port}`);
+          const urlHost = listenHost.includes(":") ? `[${listenHost}]` : listenHost;
+          resolve(`http://${urlHost}:${addr.port}`);
         });
       });
     },
@@ -1930,4 +3613,5 @@ module.exports = {
   createProxySnareServer,
   injectGuardIntoHtml,
   stripScriptBySrc,
+  escapeHtmlAttr,
 };

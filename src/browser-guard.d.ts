@@ -26,3 +26,4 @@ export interface GuardIntegrityDigests {
 
 export function buildBrowserGuardScript(options?: BuildBrowserGuardOptions): string;
 export function computeGuardIntegrity(scriptSource: string): GuardIntegrityDigests;
+export function escapeInlineJson(obj: unknown): string;

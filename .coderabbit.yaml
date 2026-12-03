@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+tone_instructions: "Be direct, technical, and evidence-based. Cite exact line numbers and concrete failure scenarios rather than stylistic nitpicks."
+early_access: false
+enable_free_tier: true
+
+reviews:
+  profile: "assertive"
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: false
+  poem: false
+  slop_detection:
+    enabled: true
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/*.log"
+  path_instructions:
+    - path: "src/**/*.js"
+      instructions: "Zero external runtime dependencies (Node.js built-ins only). Verify MITM/proxy/replay detection accuracy, fail-closed ECDH/PoW/HMAC validation, trusted-proxy CIDR boundaries, constant-time checks, unified VeilBreak bridge integration, and subpath modularity."
+    - path: "src/**/*.d.ts"
+      instructions: "Verify strict TypeScript declaration parity with runtime exports, subpath imports, and nullable/optional callback or option types under --strict --module nodenext."
+    - path: "test/**/*.js"
+      instructions: "Verify tests use Node built-in assert/test runner with adversarial bypass/MITM coverage and zero Python dependencies."
+    - path: ".github/workflows/**/*.yml"
+      instructions: "Verify Node 20/22 CI steps, sibling veilbreak integration checkout, strict TypeScript checking, npm pack hygiene checks, and zero Python usage."
+  tools:
+    actionlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    oxc:
+      enabled: true
+    shellcheck:
+      enabled: true
+    ruff:
+      enabled: false
+    pylint:
+      enabled: false
+    flake8:
+      enabled: false

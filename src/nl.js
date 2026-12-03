@@ -31,11 +31,15 @@ function detectMode(low) {
   if (explicitMonitor || plainMonitor) return "monitor";
   if (/\b(paranoid|maximum|max security|lockdown)\b/.test(low)) return "paranoid";
   if (/\b(balanced|gentle|relaxed|mobile)\b/.test(low)) return "balanced";
-  const offPattern = /\b(mode[\s=]+off|(?:turn off|disable)\s+(?:proxysnare|protection|blocking|shield|defense))\b/g;
+  const negatedOff =
+    /\b(?:don'?t|do\s+not|does\s+not|doesn'?t|not|never|without|refuse\s+to|avoid)\s+(?:(?:ever|actually|really|just)\s+)?(?:(?:want(?:ing)?|need(?:ing)?|try(?:ing)?|plan(?:ning)?|going|intend(?:ing)?|mean(?:ing)?|ask(?:ing)?)\s+to\s+)?(?:(?:set|use|put|enable|have|make)\s+)?(?:mode[\s=]+off|(?:turn(?:ing)?\s+off|disabl(?:e|ing))\s+(?:proxysnare|protection|blocking|shield|defense))\b/.test(
+      low
+    );
+  const offPattern = /\b(mode[\s=]+off|(?:turn\s+off|disable)\s+(?:proxysnare|protection|blocking|shield|defense))\b/;
   const strippedOff = low
-    .replace(/\b(?:don'?t|do not|never)\s+block(?:ing)?\b/g, "")
-    .replace(offPattern, "");
-  if (offPattern.test(low) && !/\b(block|protect|shield)\b/.test(strippedOff)) {
+    .replace(/\b(?:don'?t|do\s+not|never)\s+block(?:ing)?\b/g, "")
+    .replace(/\b(mode[\s=]+off|(?:turn\s+off|disable)\s+(?:proxysnare|protection|blocking|shield|defense))\b/g, "");
+  if (!negatedOff && offPattern.test(low) && !/\b(block(?:ing)?|protect(?:ion|ing)?|shield(?:ing)?)\b/.test(strippedOff)) {
     return "off";
   }
   return "strict";
@@ -45,7 +49,14 @@ function stripTrailingPunct(str, includeColon = true) {
   let end = str.length;
   while (end > 0) {
     const ch = str[end - 1];
-    if (ch === "." || ch === "," || ch === ";" || ch === "!" || ch === "?" || ch === ")" || ch === "]" || (includeColon && ch === ":")) {
+    if (ch === "]") {
+      if (!str.slice(0, end - 1).includes("[")) {
+        end--;
+        continue;
+      }
+      break;
+    }
+    if (ch === "." || ch === "," || ch === ";" || ch === "!" || ch === "?" || ch === ")" || (includeColon && ch === ":")) {
       end--;
     } else {
       break;
@@ -69,11 +80,12 @@ function compileNaturalLanguage(sentence) {
   const explicitPortMatch = input.match(/\bport\s*[:=]?\s*(\d+)\b/i);
   const mode = detectMode(low);
 
-  // Detect explicit URLs (any scheme so ftp:// or ws:// triggers an explicit error instead of silent fallback)
-  const schemeUrlMatch = input.match(/\b[a-z][a-z0-9+.-]{0,15}:\/\/[^\s"'`;|&<>()[\]]+/i);
-  const bareLocalMatch = !schemeUrlMatch
-    ? input.match(/\b(localhost|127\.0\.0\.1):(\d{1,5})(?:\/[^\s"'`;|&<>()[\]]*)?\b/i)
+  // Detect explicit URLs (any scheme so ftp:// or ws:// triggers an explicit error instead of silent fallback; supports bracketed IPv6 e.g. http://[::1]:3000)
+  const schemeUrlMatch = input.match(/\b[a-z][a-z0-9+.-]{0,15}:\/\/(?:\[[^\s"'`;|&<>()[\]]+\][^\s"'`;|&<>()[\]]*|[^\s"'`;|&<>()[\]]+)/i);
+  const bareLocalRaw = !schemeUrlMatch
+    ? input.match(/(?:^|[\s,'"`(])((?:localhost|127\.0\.0\.1|\[::1\]):(\d+)(?:\/[^\s"'`;|&<>()[\]]*)?)(?=$|[\s,.;!?)}\]"'`])/i)
     : null;
+  const bareLocalMatch = bareLocalRaw ? [bareLocalRaw[1], bareLocalRaw[1], bareLocalRaw[2]] : null;
 
   // Avoid mistaking "/demo" path or "example.com" domain for demo intent
   const hasDemoWord =
@@ -113,12 +125,16 @@ function compileNaturalLanguage(sentence) {
     }
     target = parsed.toString().replace(/\/$/, "");
   } else if (bareLocalMatch) {
-    const candidate = `http://${stripTrailingPunct(bareLocalMatch[0], true)}`;
+    const rawHostPort = stripTrailingPunct(bareLocalMatch[0], true);
+    if (!parsePort(bareLocalMatch[2], null)) {
+      throw new Error(`Invalid target URL in prompt: '${rawHostPort}' (expected port 1-65535)`);
+    }
+    const candidate = `http://${rawHostPort}`;
     let parsed;
     try {
       parsed = new URL(candidate);
     } catch {
-      throw new Error(`Invalid target URL in prompt: '${bareLocalMatch[0]}'`);
+      throw new Error(`Invalid target URL in prompt: '${rawHostPort}'`);
     }
     target = parsed.toString().replace(/\/$/, "");
   }
@@ -144,8 +160,8 @@ function compileNaturalLanguage(sentence) {
   }
 
   const withoutUrls = input
-    .replace(/\b[a-z][a-z0-9+.-]{0,15}:\/\/[^\s"'`,;|<>()[\]]+/gi, " ")
-    .replace(/\b(?:localhost|127\.0\.0\.1):\d{1,5}(?:\/[^\s"'`,;|<>()[\]]*)?/gi, " ");
+    .replace(/\b[a-z][a-z0-9+.-]{0,15}:\/\/(?:\[[^\s"'`,;|<>()[\]]+\][^\s"'`,;|<>()[\]]*|[^\s"'`,;|<>()[\]]+)/gi, " ")
+    .replace(/(?:^|[\s,'"`(])(?:localhost|127\.0\.0\.1|\[::1\]):\d+(?:\/[^\s"'`,;|<>()[\]]*)?(?=$|[\s,.;!?)}\]"'`])/gi, " ");
   const wantsAllRoutes =
     /\b(all routes|all paths|entire site|every route|everything)\b/.test(low) ||
     /(?:^|[\s,'"`(\[])(\/|\*)(?=$|[\s,.)\]])/.test(withoutUrls);

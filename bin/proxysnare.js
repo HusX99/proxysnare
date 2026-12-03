@@ -3,15 +3,45 @@
 
 const fs = require("node:fs");
 const http = require("node:http");
-const { createProxySnareServer, compileNaturalLanguage, normalizeMode } = require("../src/index.js");
+const path = require("node:path");
+const {
+  createProxySnareMiddleware,
+  createProxySnareServer,
+  createUnifiedMiddleware,
+  escapeHtmlAttr,
+  compileNaturalLanguage,
+  normalizeMode,
+} = require("../src/index.js");
 
 const pkgVersion = (() => {
   try {
-    return require("../package.json").version || "2.0.0";
+    return require("../package.json").version || "2.1.0";
   } catch {
-    return "2.0.0";
+    return "2.1.0";
   }
 })();
+
+function shellQuoteCli(arg) {
+  const s = String(arg);
+  if (/^[a-zA-Z0-9_./:@=,-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+function modeReasonDescription(mode) {
+  if (mode === "monitor") {
+    return "--mode monitor: scores and logs Repeater activity via X-ProxySnare-Score without blocking requests";
+  }
+  if (mode === "balanced") {
+    return "--mode balanced: high-availability preset (score >= 6, 15s freshness, mobile IP-roaming safe, blocks Firecrawl/curl/Repeater)";
+  }
+  if (mode === "paranoid") {
+    return "--mode paranoid: maximum hardening (5s freshness, 14-bit PoW, blocks DevTools/CDP & non-gesture mutations)";
+  }
+  if (mode === "off") {
+    return "--mode off: disables blocking for local development";
+  }
+  return "--mode strict: blocks curl, Firecrawl, DevTools Console fetch & Repeater (score >= 4, 8s freshness, ECDSA-authenticated PS_ECDH_V2 + SRI)";
+}
 
 function printHelp() {
   console.log(`ProxySnare v${pkgVersion} — HTTP Repeater & Intercepting Proxy Defense (PS_ECDH_V2)
@@ -22,11 +52,15 @@ Natural-Language Mode:
 
 Commands:
   node bin/proxysnare.js protect --target <url> [--port 8080] [--host 127.0.0.1]
-                         [--mode strict|balanced|monitor|observe|off] [--paths /api,/auth]
+                         [--mode paranoid|strict|balanced|monitor|observe|off] [--paths /api,/auth]
                          [--freshness-ms 8000] [--threshold 4] [--pow-bits 12]
                          [--trust-proxy 127.0.0.1,10.0.0.0/8] [--secret-file <path>]
                          [--no-inject] [--no-debug-headers]
-  node bin/proxysnare.js demo [--port 8088] [--host 127.0.0.1] [--mode strict|balanced|monitor|observe|off]
+  node bin/proxysnare.js demo [--port 8088] [--host 127.0.0.1] [--mode paranoid|strict|balanced|monitor|observe|off]
+  node bin/proxysnare.js bundle [--mode paranoid|strict|balanced|monitor|observe|off] [--paths /api]
+                         [--base-path /__proxysnare] [--unified] [--sri] [--json] [--out <file>]
+  node bin/proxysnare.js snippet [--mode paranoid|strict|balanced|monitor|observe|off] [--paths /api]
+                         [--base-path /__proxysnare] [--unified] [--sri] [--no-sri] [--json]
   node bin/proxysnare.js ask|do "<plain English>" [--dry-run] [--json]
   node bin/proxysnare.js explain "<plain English>" [--json]
 
@@ -79,6 +113,9 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
     "--host",
     "--mode",
     "--paths",
+    "--base-path",
+    "--veilbreak-base-path",
+    "--out",
     "--freshness-ms",
     "--threshold",
     "--pow-bits",
@@ -86,7 +123,7 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
     "--secret",
     "--secret-file",
   ]);
-  const boolFlags = new Set(["--dry-run", "--json", "--no-inject", "--no-debug-headers"]);
+  const boolFlags = new Set(["--dry-run", "--json", "--no-inject", "--no-debug-headers", "--unified", "--sri", "--no-sri"]);
   let endOfFlags = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -123,6 +160,9 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
       else if (a === "--json") opts.json = true;
       else if (a === "--no-inject") opts.injectGuard = false;
       else if (a === "--no-debug-headers") opts.exposeDebugHeaders = false;
+      else if (a === "--unified") opts.unified = true;
+      else if (a === "--sri") opts.sri = true;
+      else if (a === "--no-sri") opts.sri = false;
       continue;
     }
 
@@ -148,6 +188,15 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
         const list = val.split(",").map((s) => s.trim()).filter(Boolean);
         if (list.length === 0) throw new Error("Flag '--paths' must include at least one route prefix");
         opts.protectedPaths = list;
+      } else if (a === "--base-path") {
+        if (!val.trim()) throw new Error("Flag '--base-path' cannot be empty");
+        opts.basePath = val.trim();
+      } else if (a === "--veilbreak-base-path") {
+        if (!val.trim()) throw new Error("Flag '--veilbreak-base-path' cannot be empty");
+        opts.veilbreakBasePath = val.trim();
+      } else if (a === "--out") {
+        if (!val.trim()) throw new Error("Flag '--out' cannot be empty");
+        opts.out = val.trim();
       } else if (a === "--freshness-ms") {
         opts.freshnessMs = parsePositiveIntFlag("--freshness-ms", val);
       } else if (a === "--threshold") {
@@ -307,7 +356,92 @@ const PROTECT_FLAGS = new Set([
 ]);
 const DEMO_FLAGS = new Set(["--port", "--host", "--mode"]);
 const ASK_FLAGS = new Set([...PROTECT_FLAGS, "--dry-run", "--json"]);
-const EXPLAIN_FLAGS = new Set(["--json", "--port", "--mode", "--target", "--paths", "--trust-proxy"]);
+const EXPLAIN_FLAGS = new Set([...PROTECT_FLAGS, "--json"]);
+const BUNDLE_FLAGS = new Set([
+  "--mode",
+  "--paths",
+  "--base-path",
+  "--veilbreak-base-path",
+  "--unified",
+  "--sri",
+  "--no-sri",
+  "--out",
+  "--json",
+  "--secret",
+  "--secret-file",
+]);
+const SNIPPET_FLAGS = new Set([
+  "--mode",
+  "--paths",
+  "--base-path",
+  "--veilbreak-base-path",
+  "--unified",
+  "--sri",
+  "--no-sri",
+  "--json",
+  "--secret",
+  "--secret-file",
+]);
+
+function buildGuardArtifact(f, { forSnippet = false } = {}) {
+  const mode = f.mode || "strict";
+  const basePath = String(f.basePath || "/__proxysnare").replace(/\/+$/, "") || "/__proxysnare";
+  const vbBasePath = String(f.veilbreakBasePath || "/__veilbreak").replace(/\/+$/, "") || "/__veilbreak";
+  const protectedPaths = f.protectedPaths || ["/api"];
+  const secret = resolveSecret(f.secret);
+  // Only embed a pinned server ECDSA public key into static bundles when a persistent secret is provided
+  const ecdsaHandshakeAuth = Boolean(secret);
+  if (f.unified) {
+    const uni = createUnifiedMiddleware({
+      mode,
+      basePath,
+      veilbreakBasePath: vbBasePath,
+      protectedPaths,
+      ...(secret !== undefined ? { secret } : {}),
+      ecdsaHandshakeAuth,
+      ...(f.sri !== undefined ? { sri: f.sri } : {}),
+    });
+    const script = uni.proxysnare._staticGuardJs;
+    return {
+      mode: uni.mode,
+      unified: true,
+      basePath,
+      script,
+      bytes: Buffer.byteLength(script, "utf8"),
+      sri: uni.guardSri,
+      version: uni.guardVersion,
+      guardHash: uni.guardHash,
+      snippet: forSnippet ? uni.headTags() : "",
+    };
+  }
+  const mw = createProxySnareMiddleware({
+    mode,
+    basePath,
+    protectedPaths,
+    ...(secret !== undefined ? { secret } : {}),
+    ecdsaHandshakeAuth,
+    ...(f.sri !== undefined ? { sri: f.sri } : {}),
+  });
+  const script = mw._staticGuardJs;
+  const useSri = mw.engine.sri;
+  const baseGuardSrc = `${basePath}/guard.js`;
+  const guardWithVer = useSri && mw.guardVersion
+    ? `${baseGuardSrc}?v=${encodeURIComponent(mw.guardVersion)}`
+    : baseGuardSrc;
+  const sriAttr = useSri && mw.guardSri ? ` integrity="${escapeHtmlAttr(mw.guardSri)}"` : "";
+  const snippet = `<script src="${escapeHtmlAttr(guardWithVer)}"${sriAttr}></script>`;
+  return {
+    mode: mw.engine.mode,
+    unified: false,
+    basePath,
+    script,
+    bytes: Buffer.byteLength(script, "utf8"),
+    sri: mw.guardSri,
+    version: mw.guardVersion,
+    guardHash: mw.guardHash,
+    snippet: forSnippet ? snippet : "",
+  };
+}
 
 async function main() {
   const [, , cmd, ...rest] = process.argv;
@@ -327,11 +461,75 @@ async function main() {
       return;
     }
     const plan = compileNaturalLanguage(flags.positionals.join(" "));
+    const hasOverrides =
+      flags.port !== undefined ||
+      flags.mode !== undefined ||
+      flags.target !== undefined ||
+      flags.protectedPaths !== undefined ||
+      flags.trustProxy !== undefined ||
+      flags.host !== undefined ||
+      flags.freshnessMs !== undefined ||
+      flags.threshold !== undefined ||
+      flags.handshakePowBits !== undefined ||
+      flags.injectGuard === false ||
+      flags.exposeDebugHeaders === false;
     if (flags.port !== undefined) plan.options.port = flags.port;
-    if (flags.mode !== undefined) plan.options.mode = flags.mode;
-    if (flags.target !== undefined && plan.intent === "protect") plan.options.target = flags.target;
-    if (flags.protectedPaths !== undefined && plan.intent === "protect") plan.options.protectedPaths = flags.protectedPaths;
-    if (flags.trustProxy !== undefined && plan.intent === "protect") plan.options.trustProxy = flags.trustProxy;
+    if (flags.mode !== undefined) {
+      plan.options.mode = flags.mode;
+      if (Array.isArray(plan.reasons) && plan.reasons.length > 0 && plan.reasons[0].startsWith("--mode ")) {
+        plan.reasons[0] = modeReasonDescription(flags.mode);
+      }
+    }
+    if (flags.target !== undefined && plan.intent === "protect") {
+      let parsedTarget;
+      try {
+        parsedTarget = new URL(flags.target);
+      } catch {
+        throw new Error(`Invalid --target URL '${flags.target}'`);
+      }
+      if (parsedTarget.protocol !== "http:" && parsedTarget.protocol !== "https:") {
+        throw new Error(`Unsupported --target URL scheme '${parsedTarget.protocol}': expected http:// or https://`);
+      }
+      plan.options.target = parsedTarget.toString().replace(/\/$/, "");
+    }
+    if (flags.protectedPaths !== undefined && plan.intent === "protect") {
+      plan.options.protectedPaths = flags.protectedPaths;
+    }
+    if (flags.trustProxy !== undefined && plan.intent === "protect") {
+      plan.options.trustProxy = flags.trustProxy;
+    }
+    if (hasOverrides) {
+      const effHost = flags.host || "127.0.0.1";
+      const bareV6 = effHost.includes(":") && !effHost.startsWith("[");
+      const urlHost = bareV6 ? `[${effHost}]` : effHost;
+      if (plan.intent === "demo") {
+        plan.goal = `Start the interactive ProxySnare local demo (${plan.options.mode} mode)`;
+        const demoParts = [
+          "node bin/proxysnare.js demo",
+          `--port ${plan.options.port}`,
+          `--mode ${plan.options.mode}`,
+        ];
+        if (flags.host !== undefined) demoParts.push(`--host ${shellQuoteCli(flags.host)}`);
+        plan.command = demoParts.join(" ");
+      } else {
+        plan.goal = `Shield ${plan.options.target} against curl & Repeater tampering on http://${urlHost}:${plan.options.port}`;
+        const cmdParts = [
+          "node bin/proxysnare.js protect",
+          `--target ${shellQuoteCli(plan.options.target)}`,
+          `--port ${plan.options.port}`,
+        ];
+        if (flags.host !== undefined) cmdParts.push(`--host ${shellQuoteCli(flags.host)}`);
+        cmdParts.push(`--mode ${plan.options.mode}`);
+        cmdParts.push(`--paths ${shellQuoteCli(plan.options.protectedPaths.join(","))}`);
+        if (plan.options.trustProxy) cmdParts.push(`--trust-proxy ${shellQuoteCli(plan.options.trustProxy)}`);
+        if (flags.freshnessMs !== undefined) cmdParts.push(`--freshness-ms ${flags.freshnessMs}`);
+        if (flags.threshold !== undefined) cmdParts.push(`--threshold ${flags.threshold}`);
+        if (flags.handshakePowBits !== undefined) cmdParts.push(`--pow-bits ${flags.handshakePowBits}`);
+        if (flags.injectGuard === false) cmdParts.push("--no-inject");
+        if (flags.exposeDebugHeaders === false) cmdParts.push("--no-debug-headers");
+        plan.command = cmdParts.join(" ");
+      }
+    }
 
     const dryRun = forceDry || Boolean(flags.dryRun);
     if (flags.json) {
@@ -415,6 +613,81 @@ async function main() {
     const url = await shield.listen(f.port ?? 8080, f.host || "127.0.0.1");
     attachGracefulShutdown([() => shield.close()]);
     console.log(`[proxysnare] Shield active at ${url} -> ${f.target} (mode=${shield.engine.mode})`);
+    return;
+  }
+
+  if (cmd === "bundle") {
+    const f = parseFlags(rest, { allowedFlags: BUNDLE_FLAGS });
+    if (f.help) {
+      printHelp();
+      return;
+    }
+    const art = buildGuardArtifact(f, { forSnippet: false });
+    let outPath = null;
+    if (f.out) {
+      outPath = path.resolve(f.out);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, art.script, "utf8");
+    }
+    if (f.json) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            mode: art.mode,
+            unified: art.unified,
+            bytes: art.bytes,
+            sri: art.sri,
+            version: art.version,
+            guardHash: art.guardHash,
+            out: outPath,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (f.sri === true) {
+      console.log(art.sri);
+      return;
+    }
+    if (outPath) {
+      console.log(
+        `[proxysnare] Wrote ${art.bytes} bytes to ${outPath} (mode=${art.mode}, unified=${art.unified}, sri=${art.sri})`
+      );
+      return;
+    }
+    process.stdout.write(art.script);
+    return;
+  }
+
+  if (cmd === "snippet") {
+    const f = parseFlags(rest, { allowedFlags: SNIPPET_FLAGS });
+    if (f.help) {
+      printHelp();
+      return;
+    }
+    const art = buildGuardArtifact(f, { forSnippet: true });
+    if (f.json) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            mode: art.mode,
+            unified: art.unified,
+            snippet: art.snippet,
+            sri: art.sri,
+            version: art.version,
+            guardHash: art.guardHash,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(art.snippet);
     return;
   }
 

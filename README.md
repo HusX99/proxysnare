@@ -9,7 +9,7 @@
 <h1 align="center">ProxySnare</h1>
 
 <p align="center">
-  <a href="https://github.com/HUSMUS9999/proxysnare"><img src="assets/badges/version.svg" alt="version: 2.1.0" /></a>
+  <a href="https://github.com/HusX99/proxysnare"><img src="assets/badges/version.svg" alt="version: 2.1.0" /></a>
   <a href="#architecture"><img src="assets/badges/protocol.svg" alt="protocol: ECDH P-256 + HMAC" /></a>
   <a href="#features"><img src="assets/badges/defense.svg" alt="defense: rotating canary" /></a>
   <a href="#quickstart"><img src="assets/badges/deps.svg" alt="deps: 0" /></a>
@@ -24,7 +24,9 @@
   <a href="#documentation--ecosystem">Docs</a>
 </p>
 
-**ProxySnare** is a zero-dependency reverse-proxy shield, Express/Node.js middleware, drop-in browser guard, unified **ProxySnare + VeilBreak** shield, and pure-stdlib Python verifier for defending browser-driven web APIs against `curl`, HTTP repeaters (Caido, Burp Suite), intercepting proxy replays, DevTools Console `fetch()` tampering, Firecrawl/AI scrapers, and automated browsers.
+**ProxySnare** is a zero-dependency reverse-proxy shield, Express/Node.js middleware, drop-in browser guard, and unified **ProxySnare + VeilBreak** shield for defending browser-driven web APIs against `curl`, HTTP repeaters (Caido, Burp Suite), intercepting proxy replays, DevTools Console `fetch()` tampering, Firecrawl/AI scrapers, and automated browsers.
+
+> **Upgrade note (Python verifier removed):** The legacy `python/proxysnare.py` verifier entry point is no longer included in this package. If you run a Python/FastAPI/Flask/Django backend and want to keep your existing backend unchanged, place the standalone Node.js reverse proxy (`npx proxysnare protect --target http://127.0.0.1:8000 ...`) in front of it.
 
 ## Problem & Solution
 
@@ -34,7 +36,7 @@
 
 ## Features
 
-- **ECDSA-Authenticated `PS_ECDH_V2` + `PS_HS_AUTH_V1` + `hsBind`**: Browser WebCrypto verifies the server's deterministic ECDSA P-256 handshake signature (pinned inside SRI-protected `guard.js`) covering `(sessionId, clientPub, serverPub, salt, bootToken, serverNowMs, canary, hsBind)` BEFORE deriving the non-extractable `HMAC-SHA256` key via `HKDF-SHA256` — defeating passive capture, active MITM ECDH substitution, clock-shift attacks, and in-flight scrubbing of `cdpActive`/`browserProof`, with bit-for-bit Minerva-hardened pure-stdlib P-256 parity in `python/proxysnare.py`.
+- **ECDSA-Authenticated `PS_ECDH_V2` + `PS_HS_AUTH_V1` + `hsBind`**: Browser WebCrypto verifies the server's deterministic ECDSA P-256 handshake signature (pinned inside SRI-protected `guard.js`) covering `(sessionId, clientPub, serverPub, salt, bootToken, serverNowMs, canary, hsBind)` BEFORE deriving the non-extractable `HMAC-SHA256` key via `HKDF-SHA256` — defeating passive capture, active MITM ECDH substitution, clock-shift attacks, and in-flight scrubbing of `cdpActive`/`browserProof`.
 - **Static SRI + Full-Closure `guardHash` + Cross-Realm Native Integrity**: Serves immutable content-hashed `/__proxysnare/guard.js?v=<hash12>` with `sha384` SRI (`Cache-Control: public, max-age=31536000, immutable, no-transform`) and verifies a runtime `guardHash` over the entire `__psGuardMain` closure (`SERVER_ECDSA_PUB`, config flags, intrinsic capture, CDP/console-eval, handshake, fetch/XHR wrappers) plus cross-realm native `SubtleCrypto`, `Promise`, iterator, and load-time I/O checks at `/handshake` — while staying 0-FP on Angular `zone.js` (`ZoneAwarePromise`/`ZoneAwareError`) and post-load RUM/CMP wrappers.
 - **Signed Provenance (`PS2|` `X-PS-Ctx`), Active CDP Fingerprinting & DevTools Console Detection**: Signs `(ce, cdp, ug, ga, ik)` inside the per-request HMAC using monotonic clocks and captured intrinsics — detecting DevTools Console / CDP `Runtime.evaluate` `fetch()` calls, active CDP sessions, and (in `paranoid` mode) non-gesture mutations while keeping `balanced`, `strict + allowDevTools: true`, and `strict + blockCdpActive: false` cleanly configurable with zero false positives for human developers, mobile roaming, and screen readers.
 - **Firecrawl & AI-Crawler Defense + 1-Line Unified ProxySnare + VeilBreak Shield (`proxysnare/unified`)**: Blocks `Firecrawl`, `Apify`, `Browserless`, `Stagehand`, `GPTBot`, `ClaudeBot`, `x-firecrawl-*`, etc. by default (`blockAiCrawlers: false` to opt out). `createUnifiedShield()` / `createUnifiedMiddleware()` serves ONE SRI-pinned combined bundle embedding VeilBreak inside ProxySnare's private lexical closure (unreachable from `window` / `Symbol.for` / `MutationObserver`) with zero extra per-request ticket round trips.
@@ -47,7 +49,7 @@
 ### 1. Clone & Launch Interactive Demo (Zero Dependencies, Node >= 20)
 
 ```bash
-git clone https://github.com/HUSMUS9999/proxysnare.git
+git clone https://github.com/HusX99/proxysnare.git
 cd proxysnare
 node bin/proxysnare.js demo --port 8088 --mode strict
 ```
@@ -70,7 +72,7 @@ node bin/proxysnare.js ask "block burp repeater on http://localhost:3000 on port
 
 ### 3. Standalone Reverse-Proxy Shield (Zero Code Changes)
 
-Works in front of any backend (Node.js, Python, Go, Rust, PHP, Java) and automatically injects `<script src="/__proxysnare/guard.js"></script>` into HTML responses:
+Works in front of any backend (Node.js, Go, Rust, PHP, Java, .NET) and automatically injects `<script src="/__proxysnare/guard.js"></script>` into HTML responses:
 
 ```bash
 PROXYSNARE_SECRET="$(openssl rand -hex 32)" \
@@ -103,7 +105,7 @@ const shield = createUnifiedShield({
 await shield.listen(8080);
 ```
 
-### 5. Express / Node.js Middleware & Python Stdlib Verifier
+### 5. Express / Node.js Middleware
 
 ```js
 const express = require("express");
@@ -127,37 +129,6 @@ const ps = createProxySnareMiddleware({
 app.use(ps);
 app.use(express.json());
 // When using direct middleware, include <script src="/__proxysnare/guard.js?v=..." integrity="..."></script> (or unified.headTags()).
-```
-
-```python
-import sys
-sys.path.insert(0, "python")
-from proxysnare import ProxySnareVerifier
-
-verifier = ProxySnareVerifier(mode="strict", protected_paths=["/api"])
-
-# 1. GET /__proxysnare/boot -> boot = verifier.issue_boot_challenge(ip=client_ip, user_agent=ua)
-#    if boot is None: return 503, {"error": "BOOT_CAPACITY_EXCEEDED"}
-# 2. POST /__proxysnare/handshake ->
-#    ok, err = verifier.consume_boot_challenge(boot_token=..., pow_nonce=..., ip=client_ip, user_agent=ua)
-#    sess = verifier.issue_session(ip=client_ip, user_agent=ua, origin=origin, client_pub_b64=client_pub_b64)
-#    if sess is None: return 503, {"error": "SESSION_CAPACITY_EXCEEDED"}
-# 3. On protected routes (thread-safe across Gunicorn/Waitress/FastAPI workers):
-verdict = verifier.inspect_request(
-    method=request.method,
-    url=raw_path_with_query,     # exact path + query string (no trailing '?' if empty)
-    headers=dict(request.headers),
-    body=raw_body_bytes,
-    ip=client_ip,
-    raw_header_lines=raw_headers,  # enables duplicate Host / Content-Length / X-PS-* checks
-    from_trusted_proxy=is_behind_nginx,
-)
-if verdict.rehandshake_recommended:
-    response.headers["X-PS-Rehandshake"] = "1"
-if verdict.blocked:
-    return 403, {"error": "REPEATER_OR_PROXY_BLOCKED"}
-if verdict.next_canary:
-    response.headers["X-PS-Next-Canary"] = verdict.next_canary
 ```
 
 ---
@@ -249,7 +220,10 @@ Choose the exact availability-vs-security balance for your audience (every knob 
 ## Testing & Reproducing Benchmarks
 
 ```bash
-# Run zero-dependency Node.js + Python wire-parity test suite
+# Clone the sibling VeilBreak repo expected by unified integration tests
+git clone https://github.com/HusX99/veilbreak.git ../veilbreak
+
+# Run zero-dependency Node.js test suite
 npm test
 
 # Reproduce the 8-defense live HTTP benchmark (writes benchmarks/results.json)
@@ -262,8 +236,8 @@ node benchmarks/run_unbiased_benchmark.js
 - **[Architecture, Signal Weights & Threat Model](docs/architecture-and-threat-model.md)** — Complete `PS_ECDH_V2` handshake spec, signal reference, and honest boundary analysis.
 
 Companion repositories:
-- **[Vibe-Slayer](https://github.com/HUSMUS9999/vibe-slayer)** — Zero-dependency Rust + C99 asset, binary, Web Component, and zero-geometry 3D stream protection platform.
-- **[VeilBreak](https://github.com/HUSMUS9999/veilbreak)** — Zero-dependency anti-stealth & multi-engine browser integrity SDK, `<veil-break>` Web Component, middleware, and Python verifier.
+- **[Vibe-Slayer](https://github.com/HusX99/vibe-slayer)** — Zero-dependency Rust + C99 asset, binary, Web Component, and zero-geometry 3D stream protection platform.
+- **[VeilBreak](https://github.com/HusX99/veilbreak)** — Zero-dependency anti-stealth & multi-engine browser integrity SDK, `<veil-break>` Web Component, and middleware.
 
 ---
 

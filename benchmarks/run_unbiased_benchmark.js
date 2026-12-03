@@ -112,8 +112,10 @@ function httpPost(opts) {
   return httpReq({ method: "POST", body: '{"amount":42}', ...opts });
 }
 
-async function buildDefenses() {
+async function buildDefenses({ quick = false } = {}) {
   const defs = [];
+  const hmacFreshMs = quick ? 200 : 8_000;
+  const strictFreshMs = quick ? 200 : 8_000;
 
   defs.push({
     id: "baseline",
@@ -235,7 +237,7 @@ async function buildDefenses() {
       const nonce = String(req.headers["x-sig-nonce"] || "");
       const sig = String(req.headers["x-sig-hmac"] || "");
       const now = Date.now();
-      if (!ts || !nonce || now - ts > 8_000 || ts - now > 3_000) {
+      if (!ts || !nonce || now - ts > hmacFreshMs || ts - now > 3_000) {
         res.writeHead(403, { "Content-Type": "application/json" });
         res.end('{"error":"SIG_EXPIRED"}');
         return;
@@ -261,7 +263,7 @@ async function buildDefenses() {
     const mw = createProxySnareMiddleware({
       mode,
       protectedPaths: ["/api"],
-      freshnessMs: mode === "strict" ? 8000 : 15000,
+      freshnessMs: mode === "strict" ? strictFreshMs : 15000,
     });
     defs.push({
       id: `proxysnare_${mode}`,
@@ -269,6 +271,7 @@ async function buildDefenses() {
       clientKind: "proxysnare",
       clientJsRequired: true,
       worksForNonBrowserApis: false,
+      mw,
       srv: await startServer(async (req, res) => {
         const handled = await mw(req, res);
         if (handled) return;
@@ -310,16 +313,35 @@ async function createClientHelper(def) {
     ecdh.generateKeys();
     const clientPubB64 = ecdh.getPublicKey().toString("base64");
 
+    const guardHash = def.mw ? def.mw.guardHash : "";
+    const hsBind = sha256Hex(`${guardHash}|0|`);
     const hs = await httpPost({
       port,
       reqPath: "/__proxysnare/handshake",
       headers: baseHeaders,
-      body: JSON.stringify({ protocol: "PS_ECDH_V2", clientPubB64, bootToken: boot.bootToken, powNonce }),
+      body: JSON.stringify({ protocol: "PS_ECDH_V2", clientPubB64, bootToken: boot.bootToken, powNonce, guardHash, cdpActive: false }),
     });
     if (hs.status !== 200) throw new Error(`Handshake failed on ${def.id}: HTTP ${hs.status} ${hs.body}`);
     const parsed = JSON.parse(hs.body);
+    if (
+      def.mw &&
+      def.mw.engine.ecdsaHandshakeAuth &&
+      !def.mw.engine.verifyHandshakeSignature({
+        sessionId: parsed.sessionId,
+        clientPubB64,
+        serverPubB64: parsed.serverPubB64,
+        saltB64: parsed.saltB64,
+        bootToken: boot.bootToken,
+        serverNowMs: parsed.serverNowMs,
+        canary: parsed.canary,
+        hsBind,
+        serverSigB64: parsed.serverSigB64,
+      })
+    ) {
+      throw new Error(`Handshake ECDSA signature verification failed on ${def.id}`);
+    }
     const shared = ecdh.computeSecret(Buffer.from(parsed.serverPubB64, "base64"));
-    const info = Buffer.from(`PS_ECDH_V2|${parsed.sessionId}|${clientPubB64}|${parsed.serverPubB64}`, "utf8");
+    const info = Buffer.from(`PS_ECDH_V2|${parsed.sessionId}|${clientPubB64}|${parsed.serverPubB64}|${hsBind}`, "utf8");
     const keyBuf = Buffer.from(crypto.hkdfSync("sha256", shared, Buffer.from(parsed.saltB64, "base64"), info, 32));
     handshakeMs = Number((performance.now() - t0).toFixed(3));
     psState = {
@@ -347,13 +369,15 @@ async function createClientHelper(def) {
       const ts = Date.now();
       const nonce = crypto.randomBytes(12).toString("hex");
       const bh = sha256Hex(Buffer.from(body));
-      const msg = `PS1|POST|${reqPath}|${bh}|${psState.seq}|${ts}|${nonce}|${psState.canary}`;
+      const ctx = "ce=0;cdp=0;ug=1;ga=10;ik=0";
+      const msg = `PS2|POST|${reqPath}|${bh}|${psState.seq}|${ts}|${nonce}|${psState.canary}|${ctx}`;
       const proof = hmacHex(psState.keyBuf, msg);
       hdr["X-PS-Session"] = psState.sid;
       hdr["X-PS-Seq"] = String(psState.seq);
       hdr["X-PS-Ts"] = String(ts);
       hdr["X-PS-Nonce"] = nonce;
       hdr["X-PS-Canary"] = psState.canary;
+      hdr["X-PS-Ctx"] = ctx;
       hdr["X-PS-Proof"] = proof;
     }
     return hdr;
@@ -379,16 +403,22 @@ function percentile(sorted, p) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const shouldWrite = args.includes("--write") || args.includes("--out");
+  const isQuick = args.includes("--quick");
+  const shouldWrite = !isQuick && (args.includes("--write") || args.includes("--out"));
   const outIdx = args.indexOf("--out");
   const outPath = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1]) : path.join(__dirname, "results.json");
+  const prewarmCount = isQuick ? 20 : 400;
+  const holdSleepMs = isQuick ? 260 : 8300;
+  const warmupCount = isQuick ? 10 : 100;
+  const roundsCount = isQuick ? 1 : 3;
+  const reqsPerRound = isQuick ? 20 : 100;
 
-  const defs = await buildDefenses();
+  const defs = await buildDefenses({ quick: isQuick });
   const report = [];
 
   try {
     const warmBaseline = await createClientHelper(defs[0]);
-    for (let g = 0; g < 400; g++) {
+    for (let g = 0; g < prewarmCount; g++) {
       await warmBaseline.sendClean('{"prewarm":1}');
     }
 
@@ -404,7 +434,7 @@ async function main() {
       secClients.push({ def, client, c1, c2, replay, tamper, heldHeaders });
     }
 
-    await new Promise((r) => setTimeout(r, 8300));
+    await new Promise((r) => setTimeout(r, holdSleepMs));
 
     for (const item of secClients) {
       const { def, client, c1, c2, replay, tamper, heldHeaders } = item;
@@ -465,7 +495,7 @@ async function main() {
     for (const def of defs) {
       if (def.resetState) def.resetState();
       const pc = await createClientHelper(def);
-      for (let w = 0; w < 100; w++) {
+      for (let w = 0; w < warmupCount; w++) {
         if (def.id === "rate_limiter" && w % 50 === 0) def.resetState();
         const wr = await pc.sendClean(`{"warm":${w}}`);
         if (wr.resp.status !== 200) throw new Error(`Warmup failed on ${def.id}: HTTP ${wr.resp.status}`);
@@ -475,12 +505,12 @@ async function main() {
       perfLatencies.set(def.id, []);
     }
 
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < roundsCount; round++) {
       const order = round % 2 === 0 ? defs : [...defs].reverse();
       for (const def of order) {
         const pc = perfClients.get(def.id);
         const lats = perfLatencies.get(def.id);
-        for (let i = 0; i < 100; i++) {
+        for (let i = 0; i < reqsPerRound; i++) {
           if (def.id === "rate_limiter" && i % 50 === 0) def.resetState();
           const t0 = performance.now();
           const r = await pc.sendClean(`{"round":${round},"amount":${i}}`);
@@ -527,7 +557,7 @@ async function main() {
         },
         perf: {
           requests: latencies.length,
-          warmupRequests: 100,
+          warmupRequests: warmupCount,
           handshakeMs: sec.handshakeMs,
           medianMs: Number(percentile(latencies, 50).toFixed(3)),
           p95Ms: Number(percentile(latencies, 95).toFixed(3)),
@@ -541,6 +571,9 @@ async function main() {
           `med=${row.perf.medianMs}ms p95=${row.perf.p95Ms}ms (${row.perf.reqPerSec} req/s)` +
           (sec.handshakeMs !== null ? ` [hs+pow=${sec.handshakeMs}ms]` : "")
       );
+      if (row.falsePositives !== 0) {
+        throw new Error(`Unexpected false positives on ${row.id}: ${row.falsePositives}/2`);
+      }
     }
 
     if (shouldWrite) {

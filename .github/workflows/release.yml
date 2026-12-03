@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag to publish when triggered manually"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: proxysnare
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          path: proxysnare
+
+      - name: Resolve matching veilbreak ref
+        id: vb_ref
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          CAND_REF: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling veilbreak
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/veilbreak
+          ref: ${{ steps.vb_ref.outputs.ref }}
+          path: veilbreak
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Build standalone release bundles and npm tarball
+        id: pack
+        run: |
+          npm run build:release
+          ./dist/proxysnare-cli.cjs --help >/dev/null
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          mv "$TARBALL" "dist/$TARBALL"
+          (cd dist && sha256sum "$TARBALL" >> SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release artifacts to workflow run
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxysnare-release-assets
+          path: proxysnare/dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            proxysnare/dist/proxysnare-cli.cjs
+            proxysnare/dist/proxysnare-guard.js
+            proxysnare/dist/proxysnare-unified-guard.js
+            proxysnare/dist/SRI.txt
+            proxysnare/dist/SHA256SUMS.txt
+            proxysnare/dist/*.tgz

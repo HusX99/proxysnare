@@ -15,7 +15,7 @@
    - Both client and server compute the handshake attestation binding digest `hsBind = SHA-256(guardHash + "|" + (cdpActive ? 1 : 0) + "|" + (browserProof?.d || ""))`.
 3. **ECDSA-Signed Ephemeral P-256 ECDH + HKDF-SHA256 (`POST /__proxysnare/handshake`):**
    - Server verifies and atomically consumes `bootToken`, checks `guardHash` (timing-safe), enforces `blockCdpActive` and optional `verifyBrowserIntegrity` (VeilBreak `VB_HS_V3`), generates an ephemeral P-256 ECDH keypair, derives the 32-byte HMAC session key via `HKDF-SHA256(ikm=sharedSecret, salt=random16, info="PS_ECDH_V2|" + sessionId + "|" + clientPubB64 + "|" + serverPubB64 + "|" + hsBind)`, and signs `PS_HS_AUTH_V1|sessionId|clientPubB64|serverPubB64|saltB64|bootToken|serverNowMs|canary|hsBind` with ECDSA P-256 (IEEE-P1363 raw 64-byte signature, `serverSigB64`).
-   - Browser verifies `serverSigB64` using captured native `SubtleCrypto.verify` against pinned `SERVER_ECDSA_PUB` BEFORE deriving the non-extractable `HMAC-SHA256` `CryptoKey` — zero plaintext `sessionKeyHex` crosses HTTP, and any in-flight MITM key substitution, clock shift, or `cdpActive`/`browserProof` scrubbing breaks BOTH signature verification and HKDF key agreement. Both Node.js (`src/detector.js`) and pure-stdlib Python (`python/proxysnare.py`, using constant-time 257-bit Montgomery-ladder P-256 arithmetic) are bit-for-bit interoperable.
+   - Browser verifies `serverSigB64` using captured native `SubtleCrypto.verify` against pinned `SERVER_ECDSA_PUB` BEFORE deriving the non-extractable `HMAC-SHA256` `CryptoKey` — zero plaintext `sessionKeyHex` crosses HTTP, tampering with `serverNowMs` (or `bootToken`/`canary`) invalidates ECDSA signature verification before key derivation, and any in-flight MITM key substitution or `guardHash`/`cdpActive`/`browserProof` (`hsBind`) scrubbing breaks BOTH signature verification and HKDF key agreement.
 4. **Per-Request Signed Proof-of-Freshness + Runtime Provenance (`PS2|`):**
    - Protected requests carry `X-PS-Ctx: ce=<0|1>;cdp=<0|1>;ug=<0|1>;ga=<ms>[;ik=<0|1>]` authenticated inside `HMAC-SHA256(sessionKey, "PS2|METHOD|pathWithQuery|sha256(body)|seq|ts|nonce|canary|ctx")` (backward-compatible with `PS1|` when `X-PS-Ctx` is omitted unless `requireSignedContext: true` in `paranoid`).
 
@@ -23,7 +23,7 @@
 
 ## 2. Complete Signal Weight Table
 
-Every signal below is implemented identically in both Node.js (`src/detector.js`) and Python (`python/proxysnare.py`):
+Every signal below is implemented in `src/detector.js`:
 
 | Signal Code | Weight | Trigger Condition |
 | :--- | :---: | :--- |
@@ -85,7 +85,7 @@ Every signal below is implemented identically in both Node.js (`src/detector.js`
 
 ### Operational Deployment Notes
 - **HTTPS / Localhost Required:** Browser WebCrypto (`crypto.subtle`) only exists in Secure Contexts (`https://` or `http://localhost` / `http://127.0.0.1`).
-- **Multi-Worker / Clustered Nodes:** Always configure a shared `PROXYSNARE_SECRET` (env or `secret` option) so every worker derives identical `SERVER_ECDSA_PUB`, `guardSri`, `guardVersion`, `guardHash`, and cross-worker stateless `PS_BOOT_V2S` boot tokens; pass an async `store` adapter (with `get`, `set`, `setIfNotExists`, `delete`) for distributed Redis/KV session & single-use nonce tracking across non-sticky workers, or enable sticky sessions behind your load balancer (`503` fail-closed at capacity).
+- **Multi-Worker / Clustered Nodes:** Always configure a shared `PROXYSNARE_SECRET` (env or `secret` option) so every worker derives identical `SERVER_ECDSA_PUB`, `guardSri`, `guardVersion`, `guardHash`, and cross-worker stateless `PS_BOOT_V2S` boot tokens; pass an async `store` adapter (with `get`, `set`, `setIfNotExists`/`compareAndSet`, `delete`, plus a stalled-operation recovery path via `reset()` or `supportsAbortSignal: true`) for distributed Redis/KV session & single-use nonce tracking across non-sticky workers, or enable sticky sessions behind your load balancer (`503` fail-closed at capacity).
 - **Express / Raw-Node / Fetch Compatibility:** Mounting `createProxySnareMiddleware()` before `express.json()`, `express.urlencoded({ extended: true })`, `express.raw()`, `multer`, or Web Streams (`Readable.toWeb(req)`) automatically restores the readable request stream in both flowing and paused (`read()`/`readable`) modes without setting `req._body = true`; mounting after `express.json()` works cleanly with `express.json({ verify: ps.captureRawBody })`. Express `app.set("trust proxy", ...)` is auto-detected.
 - **Trusted Reverse Proxies (`--trust-proxy`):** Accepts exact IPv4/IPv6 addresses and CIDR ranges (`10.0.0.0/8`, `2001:db8::/48`), walks `X-Forwarded-For` right-to-left, and skips `Connection: close` and `PROXY_CHUNKED_TINY_BODY` penalties for requests forwarded by trusted proxies.
 - **Hiding Scoring Metadata in Production:** Pass `exposeDebugHeaders: false` (or CLI `--no-debug-headers`) to omit `X-ProxySnare-Score`, `X-ProxySnare-Mode`, and detailed 403 reason arrays while still emitting `X-PS-Rehandshake: 1` for automatic browser recovery.
