@@ -1,0 +1,2535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07090d">
+  <title>ProxySnare — Zero-Dependency HTTP Repeater &amp; Proxy Shield</title>
+  <meta name="description" content="Zero-dependency HTTP Repeater and intercepting proxy shield: PS_ECDH_V2 + ECDSA P-256 handshake, HMAC-SHA256 freshness proofs, rotating honey-canaries, and unified VeilBreak bundle.">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link href="https://api.fontshare.com/v2/css?f[]=switzer@400,500,600&display=swap" rel="stylesheet">
+  <script>document.documentElement.classList.add('js');</script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07090d;
+      --surface: #10141c;
+      --surface-2: #171d29;
+      --ink: #f4f6f9;
+      --muted: #98a2b3;
+      --accent: #38bdf8;
+      --accent-hover: #67d1ff;
+      --accent-ink: #07090d;
+      --btn-bg: #f4f6f9;
+      --btn-ink: #07090d;
+      --btn-hover: #dce3ee;
+      --ui-bg: #0c1017;
+      --ui-surface: #121823;
+      --ui-surface-2: #192231;
+      --ui-border: #253044;
+      --ui-code-bg: #06080c;
+      --ui-code-ink: #e8eef6;
+      --font: 'Switzer', sans-serif;
+      --margin: clamp(18px, 2.22vw, 32px);
+      --gutter: clamp(18px, 2vw, 32px);
+      --radius: 4px;
+      --btn-radius: 2px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-in-out: cubic-bezier(0.76, 0, 0.24, 1);
+      --ease-soft: cubic-bezier(0.33, 1, 0.68, 1);
+      --t-press: 140ms;
+      --t-hover: 180ms;
+      --t-ui: 240ms;
+      --t-reveal: 760ms;
+      --stagger-line: 85ms;
+      --step-small: 0.9375rem;
+      --step-body: 1.0625rem;
+      --step-lead: 1.1875rem;
+      --step-metric: clamp(1.625rem, 2.2vw, 2.125rem);
+      --step-head: clamp(2.125rem, 3.6vw, 3.375rem);
+      --step-hero: clamp(2.85rem, 7.6vw, 6.875rem);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background-color: var(--bg);
+      color: var(--ink);
+      font-family: var(--font);
+      font-size: 16px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      background-color: var(--bg);
+      color: var(--ink);
+      font-family: var(--font);
+      font-size: var(--step-body);
+      font-weight: 400;
+      letter-spacing: -0.005em;
+      overflow-x: clip;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 1440px;
+      margin-inline: auto;
+      padding-inline: var(--margin);
+    }
+
+    /* Inline code outside [data-ui] keeps Switzer semibold so monospace stays strictly inside [data-ui] */
+    code {
+      font-family: inherit;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* Top navigation bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding-block: 16px;
+    }
+
+    .brand {
+      font-size: var(--step-lead);
+      font-weight: 600;
+      letter-spacing: -0.035em;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: clamp(14px, 2vw, 28px);
+    }
+
+    .nav__link {
+      font-size: var(--step-small);
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: underline;
+      text-decoration-color: transparent;
+      text-underline-offset: 0.26em;
+      text-decoration-thickness: 0.08em;
+      transition: color var(--t-hover) ease, text-decoration-color var(--t-hover) ease;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0 20px;
+      border: 0;
+      border-radius: var(--btn-radius);
+      background-color: var(--btn-bg);
+      color: var(--btn-ink);
+      font-size: var(--step-small);
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+      transition: transform var(--t-press) var(--ease-out), background-color var(--t-hover) ease, color var(--t-hover) ease;
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn--lg {
+      min-height: 48px;
+      padding: 0 26px;
+      font-size: var(--step-body);
+    }
+
+    .text-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: var(--step-body);
+      font-weight: 500;
+      color: var(--ink);
+      text-decoration: underline;
+      text-decoration-color: var(--muted);
+      text-underline-offset: 0.26em;
+      text-decoration-thickness: 0.08em;
+      transition: color var(--t-hover) ease, text-decoration-color var(--t-hover) ease;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .nav__link:hover {
+        color: var(--ink);
+        text-decoration-color: var(--accent);
+      }
+      .btn:hover {
+        background-color: var(--btn-hover);
+      }
+      .text-link:hover {
+        color: var(--accent);
+        text-decoration-color: var(--accent);
+      }
+    }
+
+    /* Chapter 1: Control-plane split hero */
+    .hero {
+      padding-bottom: clamp(56px, 6.5vw, 96px);
+      background-color: var(--bg);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 6.8fr) minmax(0, 5.2fr);
+      gap: clamp(24px, 3vw, 44px);
+      align-items: stretch;
+      padding-top: clamp(20px, 3.2vh, 40px);
+    }
+
+    .hero-left {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-size: var(--step-hero);
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      line-height: 0.95;
+      color: var(--ink);
+    }
+
+    .hero-title .line {
+      display: block;
+      overflow: clip;
+      padding-bottom: 0.1em;
+      margin-bottom: -0.1em;
+    }
+
+    .hero-title [data-line] {
+      display: block;
+    }
+
+    .hero-lead {
+      margin: 22px 0 0;
+      font-size: var(--step-lead);
+      font-weight: 400;
+      line-height: 1.5;
+      color: var(--ink);
+      max-width: 54ch;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px 24px;
+      margin-top: 24px;
+    }
+
+    .hero-install {
+      margin-top: 26px;
+    }
+
+    .hero-right {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    .hero-media {
+      margin: 0;
+      border-radius: var(--radius);
+      overflow: clip;
+      background-color: var(--bg);
+      flex: 1 1 auto;
+      min-height: 360px;
+      aspect-ratio: 4 / 3;
+    }
+
+    .hero-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: 84% 50%;
+    }
+
+    .hero-telemetry {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+      background-color: var(--surface);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+
+    .tele-item {
+      margin: 0;
+      min-width: 0;
+    }
+
+    .tele-item__val {
+      display: block;
+      font-size: var(--step-metric);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 6px;
+    }
+
+    .tele-item__val--accent {
+      color: var(--accent);
+    }
+
+    .tele-item__desc {
+      display: block;
+      font-size: var(--step-small);
+      line-height: 1.4;
+      color: var(--muted);
+    }
+
+    /* Shared section structure */
+    .section {
+      padding-block: clamp(72px, 8vw, 128px);
+      background-color: var(--bg);
+    }
+
+    .section--surface {
+      background-color: var(--surface);
+    }
+
+    h2 {
+      margin: 0;
+      font-size: var(--step-head);
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      line-height: 0.95;
+      color: var(--ink);
+    }
+
+    h3 {
+      margin: 0;
+      font-size: var(--step-lead);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--ink);
+    }
+
+    p {
+      margin: 0;
+    }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: var(--gutter);
+      align-items: end;
+      margin-bottom: clamp(32px, 3.6vw, 52px);
+    }
+
+    .section-head__title {
+      grid-column: 1 / span 6;
+    }
+
+    .section-head__note {
+      grid-column: 7 / span 6;
+      font-size: var(--step-body);
+      line-height: 1.55;
+      color: var(--ink);
+    }
+
+    /* ============================================================
+       Developer Instruments ([data-ui] scoped strictly)
+       ============================================================ */
+    [data-ui] {
+      background-color: var(--ui-bg);
+      color: var(--ink);
+      border: 1px solid var(--ui-border);
+      border-radius: 6px;
+      overflow: hidden;
+      font-size: 14px;
+      line-height: 1.45;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    [data-ui] pre,
+    [data-ui] code {
+      font-family: ui-monospace, monospace;
+      font-weight: 400;
+    }
+
+    [data-ui] .ui-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 11px 14px;
+      background-color: var(--ui-surface);
+      border-bottom: 1px solid var(--ui-border);
+    }
+
+    [data-ui] .ui-bar__title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    [data-ui] .ui-bar__meta {
+      font-size: 13px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-ui] .ui-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    [data-ui] .ui-tab {
+      min-height: 34px;
+      padding: 5px 11px;
+      border: 1px solid var(--ui-border);
+      border-radius: 3px;
+      background-color: var(--ui-bg);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      transition: background-color var(--t-hover) ease, color var(--t-hover) ease, border-color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+    }
+
+    [data-ui] .ui-tab:active {
+      transform: scale(0.98);
+    }
+
+    [data-ui] .ui-tab[aria-pressed="true"],
+    [data-ui] .ui-tab[aria-selected="true"] {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+
+    [data-ui] .ui-codeblock {
+      margin: 0;
+      padding: 13px 14px;
+      border: 1px solid var(--ui-border);
+      border-radius: 4px;
+      background-color: var(--ui-code-bg);
+      color: var(--ui-code-ink);
+      overflow-x: auto;
+      max-width: 100%;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    [data-ui] .ui-codeblock code {
+      color: inherit;
+      white-space: pre;
+    }
+
+    [data-ui] .ui-copy-btn {
+      min-height: 36px;
+      padding: 0 14px;
+      border: 1px solid var(--btn-bg);
+      border-radius: 2px;
+      background-color: var(--btn-bg);
+      color: var(--btn-ink);
+      font-size: 13px;
+      font-weight: 600;
+      transition: background-color var(--t-hover) ease, border-color var(--t-hover) ease, color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+    }
+
+    [data-ui] .ui-copy-btn:active {
+      transform: scale(0.97);
+    }
+
+    [data-ui] .ui-release-link {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 0.22em;
+    }
+
+    /* data-ui #1: Multi-Distro Terminal Install Bar */
+    [data-ui="install"] .ui-codeblock {
+      font-size: 12px;
+      padding: 12px;
+    }
+
+    [data-ui="install"] .install-tabs {
+      padding: 10px 14px 0;
+      background-color: var(--ui-bg);
+    }
+
+    [data-ui="install"] .install-body {
+      padding: 12px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    [data-ui="install"] .install-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+    }
+
+    [data-ui="install"] .install-note {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    /* data-ui #2: Live Interactive Attack Replay Simulator */
+    [data-ui="simulator"] .sim-grid {
+      display: grid;
+      grid-template-columns: minmax(260px, 5fr) minmax(0, 7fr);
+    }
+
+    [data-ui="simulator"] .sim-list {
+      border-right: 1px solid var(--ui-border);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background-color: var(--ui-surface);
+    }
+
+    [data-ui="simulator"] .sim-item {
+      width: 100%;
+      text-align: left;
+      padding: 11px 13px;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background-color: transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: background-color var(--t-hover) ease, border-color var(--t-hover) ease, transform var(--t-press) var(--ease-out);
+    }
+
+    [data-ui="simulator"] .sim-item:active {
+      transform: scale(0.99);
+    }
+
+    [data-ui="simulator"] .sim-item[aria-pressed="true"] {
+      background-color: var(--ui-surface-2);
+      border-color: var(--accent);
+    }
+
+    [data-ui="simulator"] .sim-item__top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    [data-ui="simulator"] .sim-item__name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    [data-ui="simulator"] .sim-item__status {
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+    }
+
+    [data-ui="simulator"] .sim-item__status--note {
+      color: var(--muted);
+    }
+
+    [data-ui="simulator"] .sim-item__desc {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    [data-ui="simulator"] .sim-out {
+      padding: 18px 18px 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    [data-ui="simulator"] .sim-verdict {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--ui-border);
+    }
+
+    [data-ui="simulator"] .sim-verdict__main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    [data-ui="simulator"] .sim-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 2px;
+      background-color: var(--accent);
+      color: var(--accent-ink);
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-ui="simulator"] .sim-badge--scope {
+      background-color: var(--btn-bg);
+      color: var(--btn-ink);
+    }
+
+    [data-ui="simulator"] .sim-check {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    [data-ui="simulator"] .sim-score {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-ui="simulator"] .sim-signals {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    [data-ui="simulator"] .sim-signals code {
+      display: inline-block;
+      padding: 4px 9px;
+      border-radius: 3px;
+      background-color: var(--ui-surface);
+      border: 1px solid var(--ui-border);
+      color: var(--accent);
+      font-size: 12.5px;
+    }
+
+    [data-ui="simulator"] .sim-note {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink);
+      max-width: 64ch;
+    }
+
+    [data-ui="simulator"] .sim-scope {
+      padding: 10px 12px;
+      border-radius: 4px;
+      background-color: var(--ui-surface);
+      border-left: 3px solid var(--accent);
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
+    [data-ui="simulator"] .sim-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 2px;
+    }
+
+    /* data-ui #3: Live Wire Handshake & Release Artifact Panel */
+    [data-ui="wire"] .wire-body {
+      padding: 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    [data-ui="wire"] .wire-meta {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    [data-ui="wire"] .wire-kv {
+      padding: 10px 12px;
+      background-color: var(--ui-surface);
+      border: 1px solid var(--ui-border);
+      border-radius: 4px;
+    }
+
+    [data-ui="wire"] .wire-kv__k {
+      display: block;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+
+    [data-ui="wire"] .wire-kv__v {
+      display: block;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-ui="wire"] .wire-caption {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    [data-ui="wire"] .wire-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 12px 14px;
+      background-color: var(--ui-surface);
+      border-top: 1px solid var(--ui-border);
+    }
+
+    [data-ui="wire"] .wire-stats {
+      font-size: 13px;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-ui="wire"] .wire-stats strong {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    [data-ui="wire"] .wire-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      [data-ui] .ui-tab:hover:not([aria-pressed="true"]):not([aria-selected="true"]) {
+        background-color: var(--ui-surface-2);
+        color: var(--ink);
+      }
+      [data-ui] .ui-copy-btn:hover {
+        background-color: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-ink);
+      }
+      [data-ui="simulator"] .sim-item:hover {
+        background-color: var(--ui-surface-2);
+      }
+      [data-ui] .ui-release-link:hover {
+        color: var(--accent-hover);
+      }
+    }
+
+    /* Chapter 3: Pinned Protocol Story */
+    .story {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: clamp(28px, 4vw, 60px);
+      align-items: start;
+    }
+
+    .story__pin {
+      position: sticky;
+      top: 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    .story__lead {
+      font-size: var(--step-lead);
+      font-weight: 400;
+      line-height: 1.5;
+      color: var(--muted);
+      max-width: 38ch;
+    }
+
+    .story__figure {
+      margin: 4px 0 0;
+      border-radius: var(--radius);
+      overflow: clip;
+      background-color: var(--bg);
+      max-width: 440px;
+      aspect-ratio: 896 / 1040;
+    }
+
+    .story__figure img {
+      width: 100%;
+      height: 108%;
+      margin-top: -4%;
+      object-fit: cover;
+    }
+
+    .story__flow {
+      display: flex;
+      flex-direction: column;
+      gap: clamp(20px, 2.4vw, 28px);
+      min-width: 0;
+    }
+
+    .protocol-step {
+      background-color: var(--surface);
+      border-radius: var(--radius);
+      padding: clamp(20px, 2.2vw, 26px);
+      min-width: 0;
+    }
+
+    .protocol-step p {
+      font-size: var(--step-body);
+      line-height: 1.55;
+      color: var(--ink);
+      max-width: 60ch;
+      overflow-wrap: anywhere;
+    }
+
+    .protocol-step strong {
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    /* Chapter 4: Benchmark Matrix (flat tone steps, zero borders) */
+    .compare {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) repeat(2, minmax(0, 2.25fr)) minmax(0, 2.5fr);
+      margin-top: 24px;
+    }
+
+    .compare__row {
+      display: contents;
+    }
+
+    .compare__cell {
+      padding: 17px 18px;
+      font-size: var(--step-body);
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: center;
+    }
+
+    .compare__row--head .compare__cell {
+      font-weight: 600;
+      align-items: flex-end;
+      padding-top: 20px;
+      padding-bottom: 18px;
+    }
+
+    .compare__row--alt .compare__cell:not(.compare__cell--featured) {
+      background-color: var(--bg);
+    }
+
+    .compare__cell--name {
+      font-weight: 500;
+      color: var(--ink);
+    }
+
+    .compare__cell--muted {
+      color: var(--muted);
+    }
+
+    .compare__cell--featured {
+      background-color: var(--surface-2);
+      color: var(--ink);
+      font-weight: 600;
+      justify-content: flex-end;
+      text-align: right;
+      padding-right: 12px;
+    }
+
+    .compare__row--alt .compare__cell--featured {
+      background-color: var(--surface-2);
+    }
+
+    .compare__row--head .compare__cell--featured {
+      background-color: var(--accent);
+      color: var(--accent-ink);
+      margin-top: -12px;
+      padding-top: 32px;
+      border-radius: 4px 4px 0 0;
+    }
+
+    .compare__row--last .compare__cell--featured {
+      border-radius: 0 0 4px 4px;
+      color: var(--accent);
+    }
+
+    .compare__col-label {
+      display: none;
+    }
+
+    .compare-foot {
+      margin-top: 26px;
+      font-size: var(--step-small);
+      line-height: 1.55;
+      color: var(--muted);
+      max-width: 70ch;
+    }
+
+    /* Chapter 5: Presets & Hardware Interlock Showcase */
+    .presets-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 6.2fr) minmax(0, 5.8fr);
+      gap: clamp(28px, 4vw, 56px);
+      align-items: start;
+    }
+
+    .interlock-col {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    .interlock-figure {
+      margin: 0;
+      border-radius: var(--radius);
+      overflow: clip;
+      background-color: var(--bg);
+      aspect-ratio: 1200 / 896;
+    }
+
+    .interlock-figure img {
+      width: 100%;
+      height: 108%;
+      margin-top: -4%;
+      object-fit: cover;
+    }
+
+    .release-summary {
+      background-color: var(--surface);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .release-summary__list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .release-summary__row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px 14px;
+      font-size: var(--step-small);
+    }
+
+    .release-summary__file {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .release-summary__size {
+      font-weight: 600;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .release-summary__note {
+      font-size: var(--step-small);
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .preset-stack {
+      background-color: var(--surface);
+      border-radius: var(--radius);
+      padding: clamp(20px, 2.4vw, 28px);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    .preset-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+    }
+
+    .preset-row--active {
+      background-color: var(--surface-2);
+    }
+
+    .preset-row__top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px 12px;
+    }
+
+    .preset-row__name {
+      font-size: var(--step-lead);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .preset-row__spec {
+      font-size: var(--step-small);
+      font-weight: 600;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .preset-row__desc {
+      font-size: var(--step-small);
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
+    /* Chapter 6: Honest Threat-Model Boundaries */
+    .faq-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 4.2fr) minmax(0, 7.8fr);
+      gap: clamp(28px, 4vw, 56px);
+      align-items: start;
+    }
+
+    .faq-sticky {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .faq-sticky p {
+      color: var(--ink);
+      max-width: 36ch;
+      line-height: 1.55;
+    }
+
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .faq-tile {
+      background-color: var(--bg);
+      color: var(--ink);
+      border-radius: var(--radius);
+      transition: background-color var(--t-ui) ease;
+    }
+
+    .faq-tile[open] {
+      background-color: var(--surface-2);
+    }
+
+    .faq-tile summary {
+      list-style: none;
+      cursor: pointer;
+      min-height: 66px;
+      padding: 18px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      font-size: var(--step-lead);
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      line-height: 1.25;
+      color: var(--ink);
+      transition: color var(--t-hover) ease;
+    }
+
+    .faq-tile[open] summary {
+      color: var(--accent);
+    }
+
+    .faq-tile summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .faq-plus {
+      position: relative;
+      flex: 0 0 16px;
+      width: 16px;
+      height: 16px;
+      color: var(--muted);
+    }
+
+    .faq-tile[open] .faq-plus {
+      color: var(--accent);
+    }
+
+    .faq-plus::before,
+    .faq-plus::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: 2px;
+      margin-top: -1px;
+      background-color: currentColor;
+      transition: transform var(--t-ui) var(--ease-out);
+    }
+
+    .faq-plus::after {
+      transform: rotate(90deg);
+    }
+
+    .faq-tile[open] .faq-plus::after {
+      transform: rotate(0deg);
+    }
+
+    .faq-tile__body {
+      padding: 0 24px 22px;
+      font-size: var(--step-body);
+      line-height: 1.55;
+      max-width: 60ch;
+      color: var(--ink);
+    }
+
+    .faq-tile:not([open]) .faq-tile__body {
+      display: none;
+    }
+
+    .faq-tile__body strong {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .faq-tile:not([open]):hover {
+        background-color: var(--surface-2);
+      }
+      .faq-tile:not([open]):hover summary {
+        color: var(--accent);
+      }
+    }
+
+    /* Chapter 7: Stark Control-Plane Close + Quiet Footer */
+    .cta-section {
+      padding-block: clamp(64px, 7vw, 108px);
+      background-color: var(--surface-2);
+    }
+
+    .cta-band {
+      display: grid;
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      gap: clamp(24px, 3vw, 48px);
+      align-items: center;
+    }
+
+    .cta-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .cta-copy p {
+      color: var(--ink);
+      max-width: 52ch;
+      line-height: 1.55;
+    }
+
+    .cta-side {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .cta-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 14px 24px;
+    }
+
+    .cta-meta {
+      font-size: var(--step-small);
+      color: var(--muted);
+    }
+
+    .footer {
+      padding-top: clamp(24px, 3vw, 40px);
+      padding-bottom: 36px;
+      background-color: var(--bg);
+    }
+
+    .footer__bar {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 14px 24px;
+      font-size: var(--step-small);
+    }
+
+    .footer__meta {
+      color: var(--muted);
+    }
+
+    .footer__meta--right {
+      text-align: right;
+    }
+
+    .footer__links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px 22px;
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    .footer__links a {
+      text-decoration: underline;
+      text-decoration-color: transparent;
+      text-underline-offset: 0.24em;
+      text-decoration-thickness: 0.08em;
+      transition: color var(--t-hover) ease, text-decoration-color var(--t-hover) ease;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .footer__links a:hover {
+        color: var(--accent);
+        text-decoration-color: var(--accent);
+      }
+    }
+
+    /* Motion layer — hidden states ONLY under html.js AND prefers-reduced-motion: no-preference */
+    @media (prefers-reduced-motion: no-preference) {
+      .js .hero-title [data-line] {
+        transform: translateY(108%);
+        animation: load-line 740ms var(--ease-expo) forwards;
+        animation-delay: calc(60ms + var(--i) * var(--stagger-line));
+      }
+
+      .js .hero [data-open] {
+        clip-path: inset(0 0 100% 0);
+        animation: load-open 880ms var(--ease-in-out) 90ms forwards;
+      }
+
+      .js .hero [data-open] img {
+        transform: scale(1.07);
+        animation: load-settle 980ms var(--ease-expo) 80ms forwards;
+      }
+
+      .js .hero [data-load] {
+        opacity: 0;
+        transform: translateY(14px);
+        animation: load-rise 520ms var(--ease-out) forwards;
+        animation-delay: var(--d);
+      }
+
+      .js [data-reveal] {
+        opacity: 0;
+        transform: translateY(20px);
+        transition: opacity var(--t-reveal) var(--ease-out), transform var(--t-reveal) var(--ease-expo);
+      }
+
+      .js [data-reveal].is-in {
+        opacity: 1;
+        transform: none;
+      }
+
+      @supports (animation-timeline: view()) {
+        .drift-img {
+          animation: photo-drift linear both;
+          animation-timeline: view();
+          animation-range: entry 0% exit 100%;
+        }
+      }
+    }
+
+    @keyframes load-line {
+      to { transform: none; }
+    }
+
+    @keyframes load-open {
+      to { clip-path: inset(0); }
+    }
+
+    @keyframes load-settle {
+      to { transform: none; }
+    }
+
+    @keyframes load-rise {
+      to { opacity: 1; transform: none; }
+    }
+
+    @keyframes photo-drift {
+      from { transform: translateY(-2.5%); }
+      to { transform: translateY(2.5%); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      .js .hero-title [data-line],
+      .js .hero [data-open],
+      .js .hero [data-open] img,
+      .js .hero [data-load],
+      .js [data-reveal],
+      .drift-img {
+        opacity: 1;
+        transform: none;
+        clip-path: none;
+        animation: none;
+        transition: none;
+      }
+    }
+
+    /* Tablet layout (<= 1040px) */
+    @media (max-width: 1040px) {
+      .hero-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 28px;
+      }
+      .hero-media {
+        flex: none;
+        min-height: 0;
+        aspect-ratio: 1376 / 768;
+      }
+      .hero-media img {
+        object-position: 50% 50%;
+      }
+      .section-head {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .section-head__title,
+      .section-head__note {
+        grid-column: 1 / -1;
+      }
+      [data-ui="simulator"] .sim-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      [data-ui="simulator"] .sim-list {
+        border-right: 0;
+        border-bottom: 1px solid var(--ui-border);
+      }
+      .story,
+      .presets-grid,
+      .faq-layout,
+      .cta-band {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .story__pin {
+        position: static;
+      }
+      .story__figure {
+        max-width: 100%;
+        aspect-ratio: 16 / 10;
+      }
+      .cta-side {
+        align-items: flex-start;
+      }
+      .cta-actions {
+        justify-content: flex-start;
+      }
+      .footer__bar {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .footer__links {
+        justify-content: flex-start;
+      }
+      .footer__meta--right {
+        text-align: left;
+      }
+    }
+
+    /* Comparison table mobile card transformation (<= 820px) */
+    @media (max-width: 820px) {
+      .compare {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 20px;
+      }
+      .compare__row {
+        display: flex;
+        flex-direction: column;
+        background-color: var(--bg);
+        border-radius: var(--radius);
+        overflow: hidden;
+      }
+      .compare__row.compare__row--head {
+        display: none;
+      }
+      .compare__cell {
+        padding: 9px 14px;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: var(--step-small);
+        text-align: right;
+      }
+      .compare__cell--name {
+        padding-top: 13px;
+        padding-bottom: 7px;
+        font-size: var(--step-body);
+        font-weight: 600;
+        text-align: left;
+      }
+      .compare__col-label {
+        display: inline;
+        font-weight: 400;
+        color: var(--muted);
+        text-align: left;
+      }
+      .compare__cell--featured {
+        justify-content: space-between;
+        padding-right: 14px;
+      }
+      .compare__row--head .compare__cell--featured,
+      .compare__row--last .compare__cell--featured {
+        margin-top: 0;
+        border-radius: 0;
+      }
+    }
+
+    /* Phone layout (<= 640px) */
+    @media (max-width: 640px) {
+      .section {
+        padding-block: 52px;
+      }
+      .nav__link--hide-sm {
+        display: none;
+      }
+      .hero {
+        padding-bottom: 44px;
+      }
+      .hero-grid {
+        padding-top: 12px;
+        gap: 22px;
+      }
+      .hero-lead {
+        margin-top: 16px;
+        font-size: var(--step-body);
+      }
+      .hero-actions {
+        margin-top: 18px;
+        gap: 12px 18px;
+      }
+      .hero-actions .btn--lg {
+        padding: 0 20px;
+      }
+      .hero-install {
+        margin-top: 20px;
+      }
+      .hero-telemetry {
+        grid-template-columns: 1fr;
+        gap: 14px;
+        padding: 18px;
+      }
+      [data-ui] .ui-tab {
+        min-height: 32px;
+        padding: 4px 9px;
+        font-size: 12px;
+      }
+      [data-ui="install"] .install-tabs {
+        padding: 8px 10px 0;
+      }
+      [data-ui="install"] .install-body {
+        padding: 10px 10px 12px;
+      }
+      [data-ui="simulator"] .sim-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        padding: 10px;
+      }
+      [data-ui="simulator"] .sim-item {
+        padding: 8px 10px;
+        background-color: var(--ui-bg);
+        border-color: var(--ui-border);
+      }
+      [data-ui="simulator"] .sim-item__top {
+        flex-direction: column;
+        gap: 2px;
+      }
+      [data-ui="simulator"] .sim-item__name {
+        font-size: 12.5px;
+        line-height: 1.25;
+      }
+      [data-ui="simulator"] .sim-item__status {
+        font-size: 12px;
+      }
+      [data-ui="simulator"] .sim-item__desc {
+        display: none;
+      }
+      [data-ui="simulator"] .sim-out {
+        padding: 12px;
+        gap: 10px;
+      }
+      [data-ui="wire"] .wire-meta {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      [data-ui="wire"] .wire-body {
+        padding: 12px;
+        gap: 10px;
+      }
+      .faq-tile summary {
+        min-height: 58px;
+        padding: 16px;
+        font-size: var(--step-body);
+      }
+      .faq-tile__body {
+        padding: 0 16px 18px;
+      }
+      .cta-section {
+        padding-block: 60px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero" id="top">
+    <div class="wrap">
+      <div class="topbar">
+        <a class="brand" href="#top">proxysnare</a>
+        <nav class="nav" aria-label="Primary">
+          <a class="nav__link nav__link--hide-sm" href="#install">Install</a>
+          <a class="nav__link" href="#simulator">Simulator</a>
+          <a class="nav__link nav__link--hide-sm" href="#protocol">Protocol</a>
+          <a class="nav__link" href="#benchmarks">Benchmarks</a>
+          <a class="btn" href="https://github.com/HusX99/proxysnare/releases/latest">v2.1.0</a>
+        </nav>
+      </div>
+
+      <div class="hero-grid">
+        <div class="hero-left">
+          <h1 class="hero-title" aria-label="Snare every proxy replay">
+            <span class="line"><span data-line style="--i:0">Snare every</span></span>
+            <span class="line"><span data-line style="--i:1">proxy replay</span></span>
+          </h1>
+
+          <p class="hero-lead" data-load style="--d:260ms">
+            Zero-dependency HTTP Repeater and intercepting proxy shield: PS_ECDH_V2 + ECDSA P-256 handshake, HMAC-SHA256 freshness proofs, rotating honey-canaries, and unified VeilBreak bundle.
+          </p>
+
+          <div class="hero-actions" data-load style="--d:340ms">
+            <a class="btn btn--lg" href="#simulator">Run simulator</a>
+            <a class="text-link" href="https://github.com/HusX99/proxysnare/releases/latest">Release v2.1.0</a>
+          </div>
+
+          <!-- data-ui #1: Multi-Distro Terminal Install Bar -->
+          <div class="hero-install" id="install" data-ui="install" data-load style="--d:420ms">
+            <div class="ui-bar">
+              <span class="ui-bar__title">Install ProxySnare v2.1.0</span>
+              <span class="ui-bar__meta">Node &gt;= 20 · Zero npm deps</span>
+            </div>
+
+            <div class="install-tabs">
+              <div class="ui-tabs" role="tablist" aria-label="Operating system and package manager">
+                <button type="button" class="ui-tab" role="tab" data-install="debian" aria-selected="true">Debian 13 .deb</button>
+                <button type="button" class="ui-tab" role="tab" data-install="fedora" aria-selected="false">Fedora .rpm</button>
+                <button type="button" class="ui-tab" role="tab" data-install="alpine" aria-selected="false">Alpine .apk</button>
+                <button type="button" class="ui-tab" role="tab" data-install="cjs" aria-selected="false">Node CLI .cjs</button>
+                <button type="button" class="ui-tab" role="tab" data-install="npm" aria-selected="false">npm</button>
+                <button type="button" class="ui-tab" role="tab" data-install="nix" aria-selected="false">Nix</button>
+                <button type="button" class="ui-tab" role="tab" data-install="windows" aria-selected="false">Windows</button>
+              </div>
+            </div>
+
+            <div class="install-body">
+              <pre class="ui-codeblock"><code id="install-code">curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare_2.1.0-1_all.deb
+sudo apt-get update &amp;&amp; sudo apt-get install -y ./proxysnare_2.1.0-1_all.deb
+proxysnare --help</code></pre>
+
+              <div class="install-foot">
+                <span class="install-note" id="install-note">Debian 13 (Trixie) resolves nodejs (&gt;= 20) from main; installs CLI and SRI guard assets.</span>
+                <button type="button" class="ui-copy-btn" id="install-copy">Copy command</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-right">
+          <figure class="hero-media" data-open>
+            <img src="site/img/hero-switch.jpg" alt="Pitch-dark overhead machined gunmetal coaxial manifold with active electric cyan-blue lead representing ProxySnare wire verification" width="1376" height="768" fetchpriority="high">
+          </figure>
+
+          <div class="hero-telemetry" data-load style="--d:460ms">
+            <p class="tele-item">
+              <span class="tele-item__val tele-item__val--accent">5 / 6</span>
+              <span class="tele-item__desc">Live attacks blocked in strict mode, 0/2 FP</span>
+            </p>
+            <p class="tele-item">
+              <span class="tele-item__val">0.199 ms</span>
+              <span class="tele-item__desc">Median verify at 4,950 req/s on Node 22</span>
+            </p>
+            <p class="tele-item">
+              <span class="tele-item__val">312.3 KB</span>
+              <span class="tele-item__desc">Unified VeilBreak bundle under 315 KB cap</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Chapter 2: Live Interactive Attack Replay Simulator (data-ui #2) -->
+    <section class="section section--surface" id="simulator">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 class="section-head__title" data-reveal>Attack replay simulator</h2>
+          <p class="section-head__note" data-reveal>
+            Select a captured attack vector from the live benchmark and choose how you deploy ProxySnare. Inspect the wire check triggered, HTTP status, signal weights, and runnable command.
+          </p>
+        </div>
+
+        <div data-ui="simulator" data-reveal>
+          <div class="ui-bar">
+            <span class="ui-bar__title">Live verdict and config inspector · v2.1.0</span>
+            <div class="ui-tabs" role="group" aria-label="Deployment mode">
+              <button type="button" class="ui-tab" data-mode="cli" aria-pressed="true">Standalone CLI</button>
+              <button type="button" class="ui-tab" data-mode="middleware" aria-pressed="false">Express Middleware</button>
+              <button type="button" class="ui-tab" data-mode="unified" aria-pressed="false">Unified + VeilBreak Bundle</button>
+            </div>
+          </div>
+
+          <div class="sim-grid">
+            <div class="sim-list" role="group" aria-label="Attack vector">
+              <button type="button" class="sim-item" data-attack="csrf" aria-pressed="false">
+                <span class="sim-item__top">
+                  <span class="sim-item__name">CSRF Replay</span>
+                  <span class="sim-item__status">403</span>
+                </span>
+                <span class="sim-item__desc">Cross-site POST carrying ambient session cookie</span>
+              </button>
+
+              <button type="button" class="sim-item" data-attack="exact" aria-pressed="true">
+                <span class="sim-item__top">
+                  <span class="sim-item__name">Exact Repeater Replay</span>
+                  <span class="sim-item__status">403</span>
+                </span>
+                <span class="sim-item__desc">Captured Caido or Burp request resent unchanged</span>
+              </button>
+
+              <button type="button" class="sim-item" data-attack="tamper" aria-pressed="false">
+                <span class="sim-item__top">
+                  <span class="sim-item__name">Body Tamper</span>
+                  <span class="sim-item__status">403</span>
+                </span>
+                <span class="sim-item__desc">Edited JSON payload with bumped sequence and nonce</span>
+              </button>
+
+              <button type="button" class="sim-item" data-attack="hold" aria-pressed="false">
+                <span class="sim-item__top">
+                  <span class="sim-item__name">8.3s Interceptor Hold</span>
+                  <span class="sim-item__status">403</span>
+                </span>
+                <span class="sim-item__desc">Paused valid browser request released past 8s window</span>
+              </button>
+
+              <button type="button" class="sim-item" data-attack="strip" aria-pressed="false">
+                <span class="sim-item__top">
+                  <span class="sim-item__name">Proxy Header Strip</span>
+                  <span class="sim-item__status">403</span>
+                </span>
+                <span class="sim-item__desc">Missing Fetch Metadata or leaked X-Caido-Replay header</span>
+              </button>
+
+              <button type="button" class="sim-item" data-attack="devtools" aria-pressed="false">
+                <span class="sim-item__top">
+                  <span class="sim-item__name">DevTools Console Probe</span>
+                  <span class="sim-item__status sim-item__status--note">403 strict</span>
+                </span>
+                <span class="sim-item__desc">Direct fetch() evaluated from browser console</span>
+              </button>
+            </div>
+
+            <div class="sim-out" aria-live="polite">
+              <div class="sim-verdict">
+                <div class="sim-verdict__main">
+                  <span class="sim-badge" id="sim-badge">HTTP 403 · BLOCKED</span>
+                  <span class="sim-check" id="sim-check">Single-use nonce + monotonic seq + rotating honey-canary</span>
+                </div>
+                <span class="sim-score" id="sim-score">Score 32 / 4 (strict threshold)</span>
+              </div>
+
+              <div class="sim-signals" id="sim-signals">
+                <code>REPEATER_NONCE_REPLAYED +10</code>
+                <code>REPEATER_SEQ_REPLAY +8</code>
+                <code>REPEATER_STALE_CANARY +8</code>
+                <code>PS_ECDH_V2 + HMAC-SHA256</code>
+              </div>
+
+              <p class="sim-note" id="sim-note">
+                Captured browser requests preserve cookies, Origin, and CSRF tokens, so classic CSRF checks return 200. ProxySnare rejects the exact replay because the single-use X-PS-Nonce is already spent, X-PS-Seq did not advance, and X-PS-Canary rotated on the prior response.
+              </p>
+
+              <div class="sim-scope" id="sim-scope">
+                Wire scope: verified against live Chrome 158 and Firefox 153 traffic in strict mode with 0/2 false positives on unmodified browser sessions.
+              </div>
+
+              <pre class="ui-codeblock"><code id="sim-code">PROXYSNARE_SECRET="$(openssl rand -hex 32)" \
+./proxysnare-cli.cjs protect \
+  --target http://127.0.0.1:3000 \
+  --port 8080 \
+  --mode strict \
+  --paths /api,/auth,/checkout \
+  --no-debug-headers</code></pre>
+
+              <div class="sim-foot">
+                <button type="button" class="ui-copy-btn" id="sim-copy">Copy command</button>
+                <a class="ui-release-link" href="https://github.com/HusX99/proxysnare/releases/latest">Download v2.1.0 release assets</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 3: Pinned Protocol Walkthrough + Live Wire & Artifact Panel (data-ui #3) -->
+    <section class="section" id="protocol">
+      <div class="wrap">
+        <div class="story">
+          <div class="story__pin">
+            <h2 data-reveal>Keys never touch HTTP</h2>
+            <p class="story__lead" data-reveal>
+              Every protected fetch and XHR seals key possession, body SHA-256, monotonic sequence, and runtime provenance inside one HMAC.
+            </p>
+            <figure class="story__figure" data-reveal>
+              <img class="drift-img" src="site/img/seal-token.jpg" alt="Knurled dark steel mechanical seal housing an anodized electric cyan core representing the non-extractable WebCrypto session key" width="896" height="1200" loading="lazy">
+            </figure>
+          </div>
+
+          <div class="story__flow">
+            <article class="protocol-step" data-reveal>
+              <p>
+                <strong>First, the SRI-pinned guard boots.</strong> Immutable content-hashed <code>/__proxysnare/guard.js?v=&lt;hash12&gt;</code> ships with <code>sha384</code> Subresource Integrity and pins the server's deterministic ECDSA P-256 key. Before signing a single call, the guard hashes its full <code>__psGuardMain</code> closure and checks native WebCrypto intrinsics inside a closed <code>ShadowRoot</code>.
+              </p>
+            </article>
+
+            <article class="protocol-step" data-reveal>
+              <p>
+                <strong>Next, ECDSA-authenticated ECDH derives the key.</strong> On <code>POST /__proxysnare/handshake</code>, the server validates the single-use <code>(ip, ua)</code> boot token, SHA-256 <code>PS_POW_V2</code> proof-of-work, runtime <code>guardHash</code>, and optional VeilBreak <code>VB_HS_V3</code> integrity proof. It signs <code>PS_HS_AUTH_V1</code> and <code>hsBind</code> with ECDSA P-256 before WebCrypto derives a non-extractable HKDF-SHA256 key.
+              </p>
+            </article>
+
+            <article class="protocol-step" data-reveal>
+              <p>
+                <strong>Then, every API call seals its wire envelope.</strong> Protected <code>fetch()</code> and async <code>XMLHttpRequest</code> calls serialize per tab, attach single-use nonce, monotonic sequence, freshness timestamp, rotated honey-canary, and signed <code>X-PS-Ctx</code> stack provenance, then sign the canonical <code>PS2|</code> payload with HMAC-SHA256.
+              </p>
+            </article>
+
+            <!-- data-ui #3: Live Wire Handshake & Release Artifact Panel -->
+            <div data-ui="wire" data-reveal>
+              <div class="ui-bar">
+                <span class="ui-bar__title">Wire handshake and v2.1.0 artifact panel</span>
+                <div class="ui-tabs" role="tablist" aria-label="Wire protocol stage">
+                  <button type="button" class="ui-tab" role="tab" data-wire="handshake" aria-selected="true">PS_ECDH_V2 Handshake</button>
+                  <button type="button" class="ui-tab" role="tab" data-wire="request" aria-selected="false">PS2| X-PS-Ctx &amp; Canary</button>
+                  <button type="button" class="ui-tab" role="tab" data-wire="artifacts" aria-selected="false">v2.1.0 Artifacts</button>
+                </div>
+              </div>
+
+              <div class="wire-body">
+                <div class="wire-meta" id="wire-meta">
+                  <div class="wire-kv">
+                    <span class="wire-kv__k">Key exchange</span>
+                    <span class="wire-kv__v">PS_ECDH_V2 + HKDF</span>
+                  </div>
+                  <div class="wire-kv">
+                    <span class="wire-kv__k">Server auth</span>
+                    <span class="wire-kv__v">ECDSA P-256 (64 B)</span>
+                  </div>
+                  <div class="wire-kv">
+                    <span class="wire-kv__k">Plaintext secret</span>
+                    <span class="wire-kv__v">0 bytes on wire</span>
+                  </div>
+                </div>
+
+                <pre class="ui-codeblock"><code id="wire-code">POST /__proxysnare/handshake HTTP/1.1
+Content-Type: application/json
+
+{
+  "protocol": "PS_ECDH_V2",
+  "bootToken": "PS_BOOT_V2S.9e4c1a...",
+  "powNonce": 4189,
+  "guardHash": "50a741009e9f1416cb616f1d68c613fa...",
+  "clientPubB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...",
+  "cdpActive": false
+}
+
+HTTP/1.1 200 OK
+{
+  "sessionId": "ps_9f2a81c4e0b7",
+  "serverPubB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...",
+  "hsBind": "sha256(guardHash|0|vbProofDigest)",
+  "serverSigB64": "PS_HS_AUTH_V1.ecdsaP256Raw64...",
+  "canary": "cnr_7d14e2a9b0c8"
+}</code></pre>
+
+                <p class="wire-caption" id="wire-caption">
+                  Browser WebCrypto verifies serverSigB64 against pinned SERVER_ECDSA_PUB before deriving the non-extractable HMAC-SHA256 CryptoKey.
+                </p>
+              </div>
+
+              <div class="wire-foot">
+                <span class="wire-stats">
+                  <strong>312.3 KB</strong> unified (&lt; 315 KB) · <strong>0.199 ms</strong> verify · <strong>4,950 req/s</strong> · <strong>5/6</strong> blocked · <strong>0/2</strong> FP
+                </span>
+                <div class="wire-actions">
+                  <button type="button" class="ui-copy-btn" id="wire-copy">Copy sha256sum</button>
+                  <a class="ui-release-link" href="https://github.com/HusX99/proxysnare/releases/latest">Release v2.1.0</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 4: Live Benchmark Comparison Matrix -->
+    <section class="section section--surface" id="benchmarks">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 class="section-head__title" data-reveal>Measured against six attacks</h2>
+          <p class="section-head__note" data-reveal>
+            Live TCP/HTTP keep-alive sockets on Node v22.23.2 with 400 pre-warmup, 100 warmup, and 300 measured sequential POSTs per defense. Every tested defense posted 0/2 false positives on genuine Chrome 158 and Firefox 153 traffic.
+          </p>
+        </div>
+
+        <div class="compare" role="table" aria-label="Live attack and latency benchmark comparison">
+          <div class="compare__row compare__row--head" role="row">
+            <div class="compare__cell compare__cell--name" role="columnheader">Attack scenario or metric</div>
+            <div class="compare__cell compare__cell--muted" role="columnheader">Fetch Metadata + Origin</div>
+            <div class="compare__cell compare__cell--muted" role="columnheader">Stateless HMAC (30s)</div>
+            <div class="compare__cell compare__cell--featured" role="columnheader">ProxySnare strict (8s)</div>
+          </div>
+
+          <div class="compare__row compare__row--alt" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Cross-origin CSRF replay</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>Blocked 403</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>Blocked 403</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>Blocked 403</div>
+          </div>
+
+          <div class="compare__row" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Exact Repeater replay</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>Blocked 403</div>
+          </div>
+
+          <div class="compare__row compare__row--alt" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Edited JSON body tamper</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>Blocked 403</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>Blocked 403</div>
+          </div>
+
+          <div class="compare__row" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">8.3s interceptor hold</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>Blocked 403</div>
+          </div>
+
+          <div class="compare__row compare__row--alt" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Proxy header strip</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>Blocked 403</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>Blocked 403</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>Blocked 403</div>
+          </div>
+
+          <div class="compare__row" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Unique 75-request flood</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>Allowed 200</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>Pair rate limiter</div>
+          </div>
+
+          <div class="compare__row compare__row--alt" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Median / p95 latency</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>0.080 / 0.122 ms</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>0.111 / 0.172 ms</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>0.199 / 0.263 ms</div>
+          </div>
+
+          <div class="compare__row" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Sustained throughput</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>11,654 req/s</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>8,997 req/s</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>4,950 req/s</div>
+          </div>
+
+          <div class="compare__row compare__row--alt compare__row--last" role="row" data-reveal>
+            <div class="compare__cell compare__cell--name" role="rowheader">Live attacks stopped</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Fetch Metadata + Origin</span>2 of 6</div>
+            <div class="compare__cell compare__cell--muted" role="cell"><span class="compare__col-label">Stateless HMAC (30s)</span>3 of 6</div>
+            <div class="compare__cell compare__cell--featured" role="cell"><span class="compare__col-label">ProxySnare strict</span>5 of 6</div>
+          </div>
+        </div>
+
+        <p class="compare-foot" data-reveal>
+          Honest trade-off: balanced mode (15s mobile freshness window, 3.92 ms handshake with 10-bit PoW) stops 4 of 6 attacks and permits an 8.3s hold by design. ProxySnare is not an API rate limiter; pair with a 429 rate limiter to throttle unique fresh floods.
+        </p>
+      </div>
+    </section>
+
+    <!-- Chapter 5: Five Presets & Wire Interlock Hardware Showcase -->
+    <section class="section" id="presets">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 class="section-head__title" data-reveal>Five presets, one bundle</h2>
+          <p class="section-head__note" data-reveal>
+            Roll out safely in observe-only mode, tune mobile consumer routes with balanced, or lock down checkout and authentication endpoints with strict and paranoid presets. Every knob can be overridden per route.
+          </p>
+        </div>
+
+        <div class="presets-grid">
+          <div class="preset-stack">
+            <div class="preset-row" data-reveal>
+              <div class="preset-row__top">
+                <span class="preset-row__name">off</span>
+                <span class="preset-row__spec">Disabled · 0b PoW · pass-through</span>
+              </div>
+              <span class="preset-row__desc">Local development and automated backend API test suites</span>
+            </div>
+
+            <div class="preset-row" data-reveal>
+              <div class="preset-row__top">
+                <span class="preset-row__name">monitor (observe)</span>
+                <span class="preset-row__spec">15s · 0b PoW · score &gt;= 6 logs only</span>
+              </div>
+              <span class="preset-row__desc">Zero-risk rollout, baseline SIEM tuning, and traffic auditing without blocking</span>
+            </div>
+
+            <div class="preset-row" data-reveal>
+              <div class="preset-row__top">
+                <span class="preset-row__name">balanced</span>
+                <span class="preset-row__spec">15s · 10b PoW · score &gt;= 6 · IP roam safe</span>
+              </div>
+              <span class="preset-row__desc">Public consumer and mobile apps; allows DevTools while stopping repeaters, curl, and Firecrawl</span>
+            </div>
+
+            <div class="preset-row preset-row--active" data-reveal>
+              <div class="preset-row__top">
+                <span class="preset-row__name">strict (default)</span>
+                <span class="preset-row__spec">8s · 12b PoW · score &gt;= 4 · IP bind</span>
+              </div>
+              <span class="preset-row__desc">Checkout, auth, and SaaS APIs; enforces sha384 SRI, guardHash, active CDP and Console fetch checks</span>
+            </div>
+
+            <div class="preset-row" data-reveal>
+              <div class="preset-row__top">
+                <span class="preset-row__name">paranoid</span>
+                <span class="preset-row__spec">5s · 14b PoW · trusted gesture on mutate</span>
+              </div>
+              <span class="preset-row__desc">High-risk financial and anti-cheat mutations; requires signed X-PS-Ctx and pointer or keyboard gesture</span>
+            </div>
+          </div>
+
+          <div class="interlock-col">
+            <figure class="interlock-figure" data-reveal>
+              <img class="drift-img" src="site/img/wire-interlock.jpg" alt="Braided dark steel conduit secured by a matte black hex nut and anodized electric cyan knurled collar representing ProxySnare wire enforcement" width="1200" height="896" loading="lazy">
+            </figure>
+
+            <div class="release-summary" data-reveal>
+              <h3>Verified v2.1.0 release assets</h3>
+              <ul class="release-summary__list">
+                <li class="release-summary__row">
+                  <span class="release-summary__file">proxysnare-cli.cjs</span>
+                  <span class="release-summary__size">617.0 KB · chmod 0755</span>
+                </li>
+                <li class="release-summary__row">
+                  <span class="release-summary__file">proxysnare-guard.js</span>
+                  <span class="release-summary__size">238.6 KB · strict SRI</span>
+                </li>
+                <li class="release-summary__row">
+                  <span class="release-summary__file">proxysnare-unified-guard.js</span>
+                  <span class="release-summary__size">312.3 KB &lt; 315 KB cap</span>
+                </li>
+                <li class="release-summary__row">
+                  <span class="release-summary__file">SRI.txt + SHA256SUMS.txt</span>
+                  <span class="release-summary__size">sha384 + sha256sum -c</span>
+                </li>
+              </ul>
+              <p class="release-summary__note">
+                Unified shield embeds VeilBreak VB_HS_V3 inside ProxySnare's private lexical closure with zero extra per-request ticket round trips.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 6: Honest Threat-Model Boundaries -->
+    <section class="section section--surface" id="boundaries">
+      <div class="wrap">
+        <div class="faq-layout">
+          <div class="faq-sticky">
+            <h2 data-reveal>Honest boundaries</h2>
+            <p data-reveal>
+              Every security control has a perimeter. Here is what ProxySnare v2.1.0 enforces on the wire and what still belongs on your server.
+            </p>
+          </div>
+
+          <div class="faq-list">
+            <details class="faq-tile" name="boundaries" open data-reveal>
+              <summary>
+                <span>Does ProxySnare stop DevTools Console fetch() calls?</span>
+                <span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <div class="faq-tile__body">
+                In <strong>strict</strong> and <strong>paranoid</strong> presets, ProxySnare signs runtime call-stack provenance inside <code>X-PS-Ctx</code> (<code>ce=1</code>) using captured monotonic clocks and intrinsics, catching <code>Error.prepareStackTrace</code> tampering and <code>//# sourceURL=</code> spoofing. Set <strong>balanced</strong> mode or <code>allowDevTools: true</code> in staging to let developers keep DevTools open with zero false positives.
+              </div>
+            </details>
+
+            <details class="faq-tile" name="boundaries" data-reveal>
+              <summary>
+                <span>What if a proxy edits guard.js using Match &amp; Replace?</span>
+                <span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <div class="faq-tile__body">
+                Static <code>sha384</code> SRI on immutable <code>/__proxysnare/guard.js?v=&lt;hash12&gt;</code> rejects tampered script bytes before execution. At handshake time, the server also performs a timing-safe comparison against the full-closure runtime <code>guardHash</code> and fails closed if native <code>SubtleCrypto</code> or <code>Promise</code> intrinsics were pre-hooked.
+              </div>
+            </details>
+
+            <details class="faq-tile" name="boundaries" data-reveal>
+              <summary>
+                <span>Can an active MITM substitute the ECDH public key?</span>
+                <span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <div class="faq-tile__body">
+                No. Before deriving the HKDF-SHA256 session key, browser WebCrypto verifies the server's deterministic ECDSA P-256 signature (<code>PS_HS_AUTH_V1</code>) over <code>sessionId</code>, both public keys, salt, boot token, <code>serverNowMs</code>, initial canary, and <code>hsBind</code> against the pinned <code>SERVER_ECDSA_PUB</code> key.
+              </div>
+            </details>
+
+            <details class="faq-tile" name="boundaries" data-reveal>
+              <summary>
+                <span>How do Python, Go, or Rust backends deploy ProxySnare?</span>
+                <span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <div class="faq-tile__body">
+                The legacy Python verifier was removed in v2.1.0. Place the standalone single-file reverse proxy (<code>./proxysnare-cli.cjs protect --target http://127.0.0.1:8000 --port 8080</code>) in front of FastAPI, Flask, Django, Go, Rust, or Java. It injects the SRI guard into HTML responses automatically with zero backend code changes.
+              </div>
+            </details>
+
+            <details class="faq-tile" name="boundaries" data-reveal>
+              <summary>
+                <span>What is needed for multi-worker clusters behind Nginx or ALB?</span>
+                <span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <div class="faq-tile__body">
+                Set a shared <code>PROXYSNARE_SECRET</code> across every worker so all nodes derive identical <code>SERVER_ECDSA_PUB</code>, <code>guardSri</code>, <code>guardHash</code>, and cross-worker <code>PS_BOOT_V2S</code> boot tokens. Pass <code>--trust-proxy</code> CIDR ranges for Nginx or ALB, and enable sticky sessions behind load balancers.
+              </div>
+            </details>
+
+            <details class="faq-tile" name="boundaries" data-reveal>
+              <summary>
+                <span>Where is the irreducible client-side boundary?</span>
+                <span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <div class="faq-tile__body">
+                No HTTP or JavaScript shield can stop an adversary who controls the local operating system, installs a trusted MITM root CA, and simultaneously rewrites both the HTML document and <code>guard.js</code>, or drives an unmodified browser with real OS input. Always pair ProxySnare with server-side authentication, authorization, rate limiting, and business invariants.
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 7: Stark Control-Plane Close -->
+    <section class="cta-section" id="deploy">
+      <div class="wrap">
+        <div class="cta-band">
+          <div class="cta-copy" data-reveal>
+            <h2>Shield your API today</h2>
+            <p>
+              Run the zero-dependency standalone reverse proxy in front of any backend, attach Express middleware, or ship the unified ProxySnare + VeilBreak bundle verified with SHA256SUMS.txt.
+            </p>
+          </div>
+
+          <div class="cta-side" data-reveal>
+            <div class="cta-actions">
+              <a class="btn btn--lg" href="https://github.com/HusX99/proxysnare/releases/latest">Download v2.1.0</a>
+              <a class="text-link" href="https://github.com/HusX99/proxysnare">Inspect GitHub repository</a>
+            </div>
+            <span class="cta-meta">MIT License · Node 20+ · Zero npm dependencies</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <div class="footer__bar">
+        <span class="footer__meta">ProxySnare v2.1.0 · MIT License</span>
+        <div class="footer__links">
+          <a href="https://github.com/HusX99/proxysnare">Repository</a>
+          <a href="https://github.com/HusX99/proxysnare/releases/latest">Releases</a>
+          <a href="https://github.com/HusX99/proxysnare/blob/main/docs/architecture-and-threat-model.md">Architecture</a>
+          <a href="https://github.com/HusX99/proxysnare/blob/main/docs/PACKAGING.md">Packaging</a>
+          <a href="https://github.com/HusX99/vibe-slayer">Vibe-Slayer</a>
+          <a href="https://github.com/HusX99/veilbreak">VeilBreak</a>
+        </div>
+        <span class="footer__meta footer__meta--right">Zero dependencies · Node 20+</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      /* Shared clipboard feedback helper */
+      const copyWithFeedback = (button, text, fallbackLabel) => {
+        const finish = (msg) => {
+          button.textContent = msg;
+          setTimeout(() => { button.textContent = fallbackLabel(); }, 1800);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => finish('Copied'), () => finish('Copy unavailable'));
+        } else {
+          finish('Select code to copy');
+        }
+      };
+
+      /* data-ui #1: Multi-Distro Terminal Install Bar */
+      const INSTALLS = {
+        debian: {
+          code: `curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare_2.1.0-1_all.deb
+sudo apt-get update && sudo apt-get install -y ./proxysnare_2.1.0-1_all.deb
+proxysnare --help`,
+          note: 'Debian 13 (Trixie) resolves nodejs (>= 20) from main; installs CLI and SRI guard assets.'
+        },
+        fedora: {
+          code: `curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare-2.1.0-1.noarch.rpm
+sudo dnf install -y ./proxysnare-2.1.0-1.noarch.rpm
+proxysnare --help`,
+          note: 'Fedora 42 ships Node 22 by default; on Rocky/RHEL 9 run dnf module enable -y nodejs:22.'
+        },
+        alpine: {
+          code: `curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare_2.1.0-r1_noarch.apk
+sudo apk add --allow-untrusted ./proxysnare_2.1.0-r1_noarch.apk
+proxysnare --help`,
+          note: 'Alpine 3.21 noarch package installing /usr/bin/proxysnare and /usr/share/proxysnare/*.'
+        },
+        cjs: {
+          code: `curl -fsSLO https://github.com/HusX99/proxysnare/releases/latest/download/proxysnare-cli.cjs
+chmod +x proxysnare-cli.cjs
+./proxysnare-cli.cjs --help`,
+          note: 'Single-file 617.0 KB executable bundle (Node >= 20, 0 npm deps); verify via SHA256SUMS.txt.'
+        },
+        npm: {
+          code: `npm install -g proxysnare
+proxysnare demo --port 8088 --mode strict`,
+          note: 'Zero runtime dependencies; includes proxysnare/middleware, proxysnare/unified, and .d.ts.'
+        },
+        nix: {
+          code: `nix profile install github:HusX99/proxysnare
+nix run github:HusX99/proxysnare -- explain "protect http://localhost:3000 strict" --json`,
+          note: 'Root flake.nix pins nodejs_22 automatically on Linux and macOS.'
+        },
+        windows: {
+          code: `scoop bucket add husx99 https://github.com/HusX99/scoop-bucket
+scoop install husx99/proxysnare
+proxysnare --help`,
+          note: 'Scoop manifest creates a native proxysnare.cmd shim invoking proxysnare-cli.cjs via Node 20+.'
+        }
+      };
+
+      const installCodeEl = document.getElementById('install-code');
+      const installNoteEl = document.getElementById('install-note');
+      const installCopyBtn = document.getElementById('install-copy');
+
+      document.querySelectorAll('[data-install]').forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const item = INSTALLS[tab.dataset.install];
+          if (!item) return;
+          document.querySelectorAll('[data-install]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+          installCodeEl.textContent = item.code;
+          installNoteEl.textContent = item.note;
+        });
+      });
+
+      if (installCopyBtn) {
+        installCopyBtn.addEventListener('click', () => {
+          copyWithFeedback(installCopyBtn, installCodeEl.textContent, () => 'Copy command');
+        });
+      }
+
+      /* data-ui #2: Live Interactive Attack Replay Simulator */
+      const ATTACKS = {
+        csrf: {
+          badge: 'HTTP 403 · BLOCKED',
+          isScope: false,
+          check: 'Cross-site metadata + PS_ECDH_V2 Proof-of-Freshness',
+          score: 'Score 14 / 4 (strict threshold)',
+          signals: ['CROSS_SITE_REQUEST_BLOCKED +6', 'REPEATER_PROOF_MISSING +8', 'Sec-Fetch-Site: cross-site'],
+          note: 'A cross-origin form or fetch carries the victim session cookie, but lacks a valid PS_ECDH_V2 session key and sends Sec-Fetch-Site: cross-site. ProxySnare blocks before the upstream handler runs.',
+          scope: 'Benchmark status: 403 Blocked in both balanced and strict presets (0/2 false positives on genuine Chrome 158 and Firefox 153 traffic).'
+        },
+        exact: {
+          badge: 'HTTP 403 · BLOCKED',
+          isScope: false,
+          check: 'Single-use nonce + monotonic seq + rotating honey-canary',
+          score: 'Score 32 / 4 (strict threshold)',
+          signals: ['REPEATER_NONCE_REPLAYED +10', 'REPEATER_SEQ_REPLAY +8', 'REPEATER_STALE_CANARY +8', 'PS_ECDH_V2 + HMAC-SHA256'],
+          note: 'Captured browser requests preserve cookies, Origin, and CSRF tokens, so classic CSRF checks return 200. ProxySnare rejects the exact replay because the single-use X-PS-Nonce is already spent, X-PS-Seq did not advance, and X-PS-Canary rotated on the prior response.',
+          scope: 'Wire scope: verified against live Chrome 158 and Firefox 153 traffic in strict mode with 0/2 false positives on unmodified browser sessions.'
+        },
+        tamper: {
+          badge: 'HTTP 403 · BLOCKED',
+          isScope: false,
+          check: 'Canonical PS2| HMAC-SHA256 body SHA-256 + rotating canary',
+          score: 'Score 18 / 4 (strict threshold)',
+          signals: ['REPEATER_BODY_OR_PATH_TAMPERED +10', 'REPEATER_STALE_CANARY +8', 'HMAC-SHA256(bodySha256)'],
+          note: 'Editing JSON fields in Caido or Burp Repeater and manually bumping X-PS-Seq or X-PS-Nonce breaks the canonical HMAC-SHA256 over method, path, query, and body SHA-256. The non-extractable session key never crossed HTTP.',
+          scope: 'Also catches multi-candidate path bypass probes (/%61pi, /api/%2e%2e/secret, X-Original-URL) with score >= 8 / 4.'
+        },
+        hold: {
+          badge: 'HTTP 403 · BLOCKED (strict)',
+          isScope: false,
+          check: '8-second strict freshness window + ECDSA-signed serverNowMs',
+          score: 'Score 6 / 4 (strict threshold)',
+          signals: ['INTERCEPT_HOLD_OR_STALE_REPLAY +6', 'PS_HS_AUTH_V1(serverNowMs)', 'freshnessMs: 8000'],
+          note: 'Holding a genuine browser request in an intercepting proxy for 8.3 seconds exceeds the strict 8-second freshness window. Because serverNowMs is authenticated by ECDSA P-256 during handshake, proxies cannot shift the client clock.',
+          scope: 'Preset note: balanced mode intentionally allows an 8.3s hold inside its 15-second mobile freshness window (4/6 blocked vs 5/6 in strict).'
+        },
+        strip: {
+          badge: 'HTTP 403 · BLOCKED',
+          isScope: false,
+          check: 'Fetch Metadata + proxy header leak + Proof-of-Freshness',
+          score: 'Score 17 / 4 (strict threshold)',
+          signals: ['REPEATER_PROOF_MISSING +8', 'PROXY_HEADER_LEAK +5', 'FETCH_METADATA_MISSING +4'],
+          note: 'Stripping X-PS-* headers, dropping Sec-Fetch-Site/Sec-Fetch-Mode on a Chrome/Firefox UA, or leaking proxy headers such as X-Caido-Replay, X-Burp-Header, or Proxy-Connection immediately crosses the block threshold.',
+          scope: 'Direct CLI tools (curl, Postman, ffuf, Firecrawl) also trigger NON_BROWSER_REPLAY_CLIENT (+6) or AI_CRAWLER_OR_SCRAPER_DENIED (+6).'
+        },
+        devtools: {
+          badge: 'HTTP 403 strict · ALLOWED balanced',
+          isScope: true,
+          check: 'Signed PS2| X-PS-Ctx stack provenance (ce=1, cdp=1)',
+          score: 'Score 8 / 4 (strict) · 2 / 6 (balanced)',
+          signals: ['CONSOLE_EVAL_DETECTED +8', 'CDP_ACTIVE_DETECTED +4', 'X-PS-Ctx: ce=1;cdp=1'],
+          note: 'Invoking fetch() manually from DevTools Console or CDP Runtime.evaluate sets ce=1 inside the HMAC-signed X-PS-Ctx header. Strict and paranoid presets block it with 403 while balanced mode or allowDevTools: true keeps developer workflows clear.',
+          scope: 'Honest scope boundary: stops DevTools console calls and Match & Replace script edits (SRI + guardHash), but cannot stop an attacker who owns the local OS + trusted root CA and rewrites both HTML and guard.js.'
+        }
+      };
+
+      const MODES = {
+        cli: {
+          label: 'Copy command',
+          code: () =>
+`PROXYSNARE_SECRET="$(openssl rand -hex 32)" \\
+./proxysnare-cli.cjs protect \\
+  --target http://127.0.0.1:3000 \\
+  --port 8080 \\
+  --mode strict \\
+  --paths /api,/auth,/checkout \\
+  --no-debug-headers`
+        },
+        middleware: {
+          label: 'Copy middleware snippet',
+          code: () =>
+`const express = require("express");
+const { createProxySnareMiddleware } = require("proxysnare/middleware");
+
+const app = express();
+app.set("trust proxy", 1);
+
+app.use(createProxySnareMiddleware({
+  mode: "strict",
+  protectedPaths: ["/api", "/checkout"],
+  allowDevTools: false,
+  secret: process.env.PROXYSNARE_SECRET,
+  exposeDebugHeaders: false
+}));
+app.use(express.json());`
+        },
+        unified: {
+          label: 'Copy unified config',
+          code: () =>
+`const { createUnifiedShield } = require("proxysnare/unified");
+
+// Single SRI-pinned bundle (312.3 KB < 315 KB cap):
+// embeds VeilBreak VB_HS_V3 inside ProxySnare's private closure
+const shield = createUnifiedShield({
+  target: "http://127.0.0.1:3000",
+  mode: "strict",
+  protectedPaths: ["/api", "/checkout"],
+  secret: process.env.PROXYSNARE_SECRET,
+  exposeDebugHeaders: false
+});
+await shield.listen(8080);`
+        }
+      };
+
+      let activeAttack = 'exact';
+      let activeMode = 'cli';
+
+      const badgeEl = document.getElementById('sim-badge');
+      const checkEl = document.getElementById('sim-check');
+      const scoreEl = document.getElementById('sim-score');
+      const signalsEl = document.getElementById('sim-signals');
+      const noteEl = document.getElementById('sim-note');
+      const scopeEl = document.getElementById('sim-scope');
+      const codeEl = document.getElementById('sim-code');
+      const copyBtn = document.getElementById('sim-copy');
+
+      const renderSim = () => {
+        const a = ATTACKS[activeAttack];
+        const m = MODES[activeMode];
+        badgeEl.textContent = a.badge;
+        badgeEl.classList.toggle('sim-badge--scope', a.isScope);
+        checkEl.textContent = a.check;
+        scoreEl.textContent = a.score;
+        signalsEl.innerHTML = '';
+        for (const sig of a.signals) {
+          const c = document.createElement('code');
+          c.textContent = sig;
+          signalsEl.appendChild(c);
+        }
+        noteEl.textContent = a.note;
+        scopeEl.textContent = a.scope;
+        codeEl.textContent = m.code();
+        copyBtn.textContent = m.label;
+      };
+
+      document.querySelectorAll('[data-attack]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeAttack = btn.dataset.attack;
+          document.querySelectorAll('[data-attack]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+          renderSim();
+        });
+      });
+
+      document.querySelectorAll('[data-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeMode = btn.dataset.mode;
+          document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+          renderSim();
+        });
+      });
+
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          copyWithFeedback(copyBtn, codeEl.textContent, () => MODES[activeMode].label);
+        });
+      }
+
+      /* data-ui #3: Live Wire Handshake & Release Artifact Panel */
+      const WIRES = {
+        handshake: {
+          meta: [
+            ['Key exchange', 'PS_ECDH_V2 + HKDF'],
+            ['Server auth', 'ECDSA P-256 (64 B)'],
+            ['Plaintext secret', '0 bytes on wire']
+          ],
+          code: `POST /__proxysnare/handshake HTTP/1.1
+Content-Type: application/json
+
+{
+  "protocol": "PS_ECDH_V2",
+  "bootToken": "PS_BOOT_V2S.9e4c1a...",
+  "powNonce": 4189,
+  "guardHash": "50a741009e9f1416cb616f1d68c613fa...",
+  "clientPubB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...",
+  "cdpActive": false
+}
+
+HTTP/1.1 200 OK
+{
+  "sessionId": "ps_9f2a81c4e0b7",
+  "serverPubB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...",
+  "hsBind": "sha256(guardHash|0|vbProofDigest)",
+  "serverSigB64": "PS_HS_AUTH_V1.ecdsaP256Raw64...",
+  "canary": "cnr_7d14e2a9b0c8"
+}`,
+          caption: 'Browser WebCrypto verifies serverSigB64 against pinned SERVER_ECDSA_PUB before deriving the non-extractable HMAC-SHA256 CryptoKey.'
+        },
+        request: {
+          meta: [
+            ['MAC envelope', 'PS2| HMAC-SHA256'],
+            ['Provenance', 'X-PS-Ctx signed'],
+            ['Canary state', 'X-PS-Next-Canary']
+          ],
+          code: `POST /api/checkout HTTP/1.1
+Sec-Fetch-Site: same-origin
+Sec-Fetch-Mode: cors
+X-PS-Session: ps_9f2a81c4e0b7
+X-PS-Seq: 4
+X-PS-Ts: 1764087490124
+X-PS-Nonce: 8b4e91f0c3a27d65e1094b2a
+X-PS-Canary: cnr_7d14e2a9b0c8
+X-PS-Ctx: ce=0;cdp=0;ug=1;ga=184;ik=0
+X-PS-Proof: a63d9f1e4c028b775e1c3a8d0f29b4e1...
+
+HTTP/1.1 200 OK
+X-PS-Next-Canary: cnr_3a89f6d1e4b2
+X-PS-Canary-Ack: 4
+Vary: X-PS-Session, X-PS-Seq`,
+          caption: 'Protected fetch and async XHR calls serialize per tab so concurrent Promise.all calls advance X-PS-Seq and rotate X-PS-Next-Canary cleanly.'
+        },
+        artifacts: {
+          meta: [
+            ['Unified bundle', '312.3 KB < 315 KB'],
+            ['Verify latency', '0.199 ms · 4,950 req/s'],
+            ['Strict score', '5/6 blocked · 0/2 FP']
+          ],
+          code: `# ProxySnare v2.1.0 verified release artifacts (Node >= 20, 0 npm deps)
+proxysnare-cli.cjs             617.0 KB  Single-file executable CLI (0755)
+proxysnare-guard.js            238.6 KB  Standalone strict SRI browser guard
+proxysnare-unified-guard.js    312.3 KB  Unified + VeilBreak (< 315 KB cap)
+proxysnare_2.1.0-1_all.deb     noarch    Debian 13 / Ubuntu 24.04 package
+proxysnare-2.1.0-1.noarch.rpm  noarch    Fedora 42 / Rocky 9 / RHEL 9 package
+proxysnare_2.1.0-r1_noarch.apk noarch    Alpine 3.21 package
+SRI.txt / SHA256SUMS.txt       sha384    sha256sum --ignore-missing -c SHA256SUMS.txt`,
+          caption: 'All release bundles are built with zero third-party dependencies via npm run build:release and verified with sha256sum -c SHA256SUMS.txt.'
+        }
+      };
+
+      const wireMeta = document.getElementById('wire-meta');
+      const wireCode = document.getElementById('wire-code');
+      const wireCaption = document.getElementById('wire-caption');
+      const wireCopyBtn = document.getElementById('wire-copy');
+
+      document.querySelectorAll('[data-wire]').forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const w = WIRES[tab.dataset.wire];
+          if (!w) return;
+          document.querySelectorAll('[data-wire]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+          wireMeta.innerHTML = '';
+          for (const [k, v] of w.meta) {
+            const box = document.createElement('div');
+            box.className = 'wire-kv';
+            const kEl = document.createElement('span');
+            kEl.className = 'wire-kv__k';
+            kEl.textContent = k;
+            const vEl = document.createElement('span');
+            vEl.className = 'wire-kv__v';
+            vEl.textContent = v;
+            box.append(kEl, vEl);
+            wireMeta.appendChild(box);
+          }
+          wireCode.textContent = w.code;
+          wireCaption.textContent = w.caption;
+        });
+      });
+
+      if (wireCopyBtn) {
+        wireCopyBtn.addEventListener('click', () => {
+          copyWithFeedback(wireCopyBtn, 'sha256sum -c SHA256SUMS.txt', () => 'Copy sha256sum');
+        });
+      }
+
+      /* Scroll-triggered reveals (once, graceful fallback) */
+      const revealEls = [...document.querySelectorAll('[data-reveal]')];
+      if (!revealEls.length) return;
+      if (!('IntersectionObserver' in window) || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        revealEls.forEach((el) => el.classList.add('is-in'));
+        return;
+      }
+
+      const io = new IntersectionObserver((entries) => {
+        let batch = 0;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const target = entry.target;
+          io.unobserve(target);
+          target.style.transitionDelay = `${Math.min(batch * 55, 220)}ms`;
+          batch++;
+          target.classList.add('is-in');
+        }
+      }, { rootMargin: '0px 0px -4% 0px', threshold: 0.04 });
+
+      revealEls.forEach((el) => io.observe(el));
+
+      const sweepVisible = () => {
+        for (const el of revealEls) {
+          if (el.classList.contains('is-in')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < window.innerHeight * 0.98) {
+            io.unobserve(el);
+            el.classList.add('is-in');
+          }
+        }
+      };
+      addEventListener('scroll', sweepVisible, { passive: true });
+      requestAnimationFrame(sweepVisible);
+    })();
+  </script>
+</body>
+</html>

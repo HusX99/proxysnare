@@ -1,0 +1,57 @@
+# Maintainer: Houssem eddine Benazzi <husx99@users.noreply.github.com>
+# Ready-to-publish Arch Linux AUR package template for ProxySnare.
+# Before publishing to AUR:
+#   1. Download SHA256SUMS.txt from the GitHub Release v${pkgver}
+#   2. Replace sha256sums below (or run `updpkgsums`)
+#   3. Regenerate `.SRCINFO` via `makepkg --printsrcinfo > .SRCINFO`
+
+pkgname=proxysnare-bin
+pkgver=2.1.0
+pkgrel=1
+pkgdesc="Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (PS_ECDH_V2)"
+arch=('any')
+url="https://github.com/HusX99/proxysnare"
+license=('MIT')
+depends=('nodejs>=20')
+provides=('proxysnare')
+conflicts=('proxysnare')
+source=(
+  "proxysnare-cli-${pkgver}.cjs::${url}/releases/download/v${pkgver}/proxysnare-cli.cjs"
+  "proxysnare-guard-${pkgver}.js::${url}/releases/download/v${pkgver}/proxysnare-guard.js"
+  "proxysnare-unified-guard-${pkgver}.js::${url}/releases/download/v${pkgver}/proxysnare-unified-guard.js"
+  "SRI-${pkgver}.txt::${url}/releases/download/v${pkgver}/SRI.txt"
+  "LICENSE-${pkgver}::https://raw.githubusercontent.com/HusX99/proxysnare/v${pkgver}/LICENSE"
+  "README-${pkgver}.md::https://raw.githubusercontent.com/HusX99/proxysnare/v${pkgver}/README.md"
+)
+noextract=(
+  "proxysnare-cli-${pkgver}.cjs"
+  "proxysnare-guard-${pkgver}.js"
+  "proxysnare-unified-guard-${pkgver}.js"
+  "SRI-${pkgver}.txt"
+  "LICENSE-${pkgver}"
+  "README-${pkgver}.md"
+)
+# Verified against https://github.com/HusX99/proxysnare/releases/download/v2.1.0/SHA256SUMS.txt
+sha256sums=(
+  'ea0e6d0bd94d0a5c2eed3f89f3e47e5ea3dea7c95b30c5fe0c01c4e9e62ce5e2'
+  'e34898ae34037cc6641b05ac1979c03cb73cb5872f3a452370f93f400b6d9cda'
+  'df230bba941b7f9f962aa101d30c9864498e7fe0a62c669692be26e43b6bd67d'
+  '1ae43a36d369a40125f0ea69d7cf5098e80d088febd93f944291d6df735af168'
+  '868b19bb78b96ec4f9eb334659573ed41ae022350b02721c327c959e78c8dab7'
+  '8756ab719ca39c2ca6c6bebfdc2d9a5790667cb79e90b0b7d7e7621f17d918e6'
+)
+
+package() {
+  install -Dm755 "${srcdir}/proxysnare-cli-${pkgver}.cjs" \
+    "${pkgdir}/usr/bin/proxysnare"
+  install -Dm644 "${srcdir}/proxysnare-guard-${pkgver}.js" \
+    "${pkgdir}/usr/share/proxysnare/proxysnare-guard.js"
+  install -Dm644 "${srcdir}/proxysnare-unified-guard-${pkgver}.js" \
+    "${pkgdir}/usr/share/proxysnare/proxysnare-unified-guard.js"
+  install -Dm644 "${srcdir}/SRI-${pkgver}.txt" \
+    "${pkgdir}/usr/share/proxysnare/SRI.txt"
+  install -Dm644 "${srcdir}/LICENSE-${pkgver}" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${srcdir}/README-${pkgver}.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

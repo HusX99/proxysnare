@@ -1,14 +1,64 @@
 {
   "name": "proxysnare",
-  "version": "1.0.0",
-  "description": "Zero-dependency HTTP Repeater & Intercepting Proxy defense (detects and blocks Caido Repeater, Burp Suite Repeater, and mitmproxy tampering/replays in real time)",
+  "version": "2.1.0",
+  "description": "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (ECDSA-authenticated PS_ECDH_V2, SRI + guardHash integrity, PS2 signed context, adjustable security presets, and unified VeilBreak shield)",
   "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./presets": {
+      "types": "./src/presets.d.ts",
+      "default": "./src/presets.js"
+    },
+    "./detector": {
+      "types": "./src/detector.d.ts",
+      "default": "./src/detector.js"
+    },
+    "./middleware": {
+      "types": "./src/middleware.d.ts",
+      "default": "./src/middleware.js"
+    },
+    "./browser-guard": {
+      "types": "./src/browser-guard.d.ts",
+      "default": "./src/browser-guard.js"
+    },
+    "./unified": {
+      "types": "./src/unified.d.ts",
+      "default": "./src/unified.js"
+    },
+    "./nl": {
+      "types": "./src/nl.d.ts",
+      "default": "./src/nl.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/",
+    "bin/",
+    "docs/",
+    "assets/",
+    "LICENSE",
+    "README.md"
+  ],
   "bin": {
     "proxysnare": "./bin/proxysnare.js"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HusX99/proxysnare.git"
+  },
+  "homepage": "https://github.com/HusX99/proxysnare#readme",
+  "bugs": {
+    "url": "https://github.com/HusX99/proxysnare/issues"
+  },
   "scripts": {
     "test": "node --test test/proxysnare.test.js",
-    "demo": "node bin/proxysnare.js demo"
+    "demo": "node bin/proxysnare.js demo",
+    "bench": "node benchmarks/run_unbiased_benchmark.js",
+    "build:release": "node scripts/build-release.js"
   },
   "engines": {
     "node": ">=20.0.0"
@@ -20,6 +70,7 @@
     "repeater",
     "proxy-detection",
     "anti-replay",
+    "ecdh",
     "http-security",
     "middleware"
   ],

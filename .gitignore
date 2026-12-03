@@ -1,5 +1,5 @@
 node_modules/
-__pycache__/
-*.pyc
+dist/
+*.tgz
 .DS_Store
 *.log

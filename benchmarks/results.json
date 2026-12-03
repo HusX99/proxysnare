@@ -1,0 +1,296 @@
+{
+  "version": "2.1.0",
+  "timestamp": "2026-11-25T16:18:10.077Z",
+  "nodeVersion": "v22.23.2",
+  "methodology": "Real local TCP/HTTP keep-alive sockets; 400-request global pre-warmup + 100 warmup + 300 measured sequential POSTs interleaved across 3 rounds per defense (no client HMAC billed to non-HMAC baselines; ProxySnare uses full PS_ECDH_V2 + PoW handshake); 2 genuine browser requests + 6 live attack scenarios (Unique Flood uses 75 unique fresh requests, not nonce replays).",
+  "results": [
+    {
+      "id": "baseline",
+      "name": "Unprotected Node.js HTTP API",
+      "clientJsRequired": false,
+      "worksForNonBrowserApis": true,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": false,
+        "exactReplayBlocked": false,
+        "bodyTamperBlocked": false,
+        "interceptHold8sBlocked": false,
+        "proxyStrippedBlocked": false,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "0/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 200,
+        "exactReplay": 200,
+        "bodyTamper": 200,
+        "interceptHold8s": 200,
+        "proxyStripped": 200,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": null,
+        "medianMs": 0.075,
+        "p95Ms": 0.134,
+        "reqPerSec": 11392
+      }
+    },
+    {
+      "id": "csrf_double_submit",
+      "name": "Double-Submit CSRF Guard",
+      "clientJsRequired": false,
+      "worksForNonBrowserApis": false,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": true,
+        "exactReplayBlocked": false,
+        "bodyTamperBlocked": false,
+        "interceptHold8sBlocked": false,
+        "proxyStrippedBlocked": false,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "1/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 403,
+        "exactReplay": 200,
+        "bodyTamper": 200,
+        "interceptHold8s": 200,
+        "proxyStripped": 200,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": null,
+        "medianMs": 0.076,
+        "p95Ms": 0.111,
+        "reqPerSec": 11817
+      }
+    },
+    {
+      "id": "rate_limiter",
+      "name": "Rate Limiter (60 req/min/IP)",
+      "clientJsRequired": false,
+      "worksForNonBrowserApis": true,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": false,
+        "exactReplayBlocked": false,
+        "bodyTamperBlocked": false,
+        "interceptHold8sBlocked": false,
+        "proxyStrippedBlocked": false,
+        "uniqueBurstFloodBlocked": true
+      },
+      "attacksBlocked": "1/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 200,
+        "exactReplay": 200,
+        "bodyTamper": 200,
+        "interceptHold8s": 200,
+        "proxyStripped": 200,
+        "uniqueFlood": 429
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": null,
+        "medianMs": 0.076,
+        "p95Ms": 0.103,
+        "reqPerSec": 12005
+      }
+    },
+    {
+      "id": "fetch_metadata",
+      "name": "Fetch Metadata + Origin Guard",
+      "clientJsRequired": false,
+      "worksForNonBrowserApis": false,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": true,
+        "exactReplayBlocked": false,
+        "bodyTamperBlocked": false,
+        "interceptHold8sBlocked": false,
+        "proxyStrippedBlocked": true,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "2/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 403,
+        "exactReplay": 200,
+        "bodyTamper": 200,
+        "interceptHold8s": 200,
+        "proxyStripped": 403,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": null,
+        "medianMs": 0.08,
+        "p95Ms": 0.122,
+        "reqPerSec": 11654
+      }
+    },
+    {
+      "id": "stateless_hmac",
+      "name": "Stateless HMAC (30s TTL)",
+      "clientJsRequired": true,
+      "worksForNonBrowserApis": true,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": true,
+        "exactReplayBlocked": false,
+        "bodyTamperBlocked": true,
+        "interceptHold8sBlocked": false,
+        "proxyStrippedBlocked": true,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "3/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 403,
+        "exactReplay": 200,
+        "bodyTamper": 403,
+        "interceptHold8s": 200,
+        "proxyStripped": 403,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": null,
+        "medianMs": 0.111,
+        "p95Ms": 0.172,
+        "reqPerSec": 8997
+      }
+    },
+    {
+      "id": "hmac_8s_nonce",
+      "name": "HMAC (8s TTL) + Nonce Cache",
+      "clientJsRequired": true,
+      "worksForNonBrowserApis": true,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": true,
+        "exactReplayBlocked": true,
+        "bodyTamperBlocked": true,
+        "interceptHold8sBlocked": true,
+        "proxyStrippedBlocked": true,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "5/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 403,
+        "exactReplay": 403,
+        "bodyTamper": 403,
+        "interceptHold8s": 403,
+        "proxyStripped": 403,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": null,
+        "medianMs": 0.116,
+        "p95Ms": 0.142,
+        "reqPerSec": 8463
+      }
+    },
+    {
+      "id": "proxysnare_balanced",
+      "name": "ProxySnare (balanced)",
+      "clientJsRequired": true,
+      "worksForNonBrowserApis": false,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": true,
+        "exactReplayBlocked": true,
+        "bodyTamperBlocked": true,
+        "interceptHold8sBlocked": false,
+        "proxyStrippedBlocked": true,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "4/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 403,
+        "exactReplay": 403,
+        "bodyTamper": 403,
+        "interceptHold8s": 200,
+        "proxyStripped": 403,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": 3.924,
+        "medianMs": 0.198,
+        "p95Ms": 0.274,
+        "reqPerSec": 4924
+      }
+    },
+    {
+      "id": "proxysnare_strict",
+      "name": "ProxySnare (strict)",
+      "clientJsRequired": true,
+      "worksForNonBrowserApis": false,
+      "genuineClick1Ok": true,
+      "genuineClick2Ok": true,
+      "falsePositives": 0,
+      "attacks": {
+        "crossOriginCsrfBlocked": true,
+        "exactReplayBlocked": true,
+        "bodyTamperBlocked": true,
+        "interceptHold8sBlocked": true,
+        "proxyStrippedBlocked": true,
+        "uniqueBurstFloodBlocked": false
+      },
+      "attacksBlocked": "5/6",
+      "statuses": {
+        "click1": 200,
+        "click2": 200,
+        "crossOriginCsrf": 403,
+        "exactReplay": 403,
+        "bodyTamper": 403,
+        "interceptHold8s": 403,
+        "proxyStripped": 403,
+        "uniqueFlood": 200
+      },
+      "perf": {
+        "requests": 300,
+        "warmupRequests": 100,
+        "handshakeMs": 32.81,
+        "medianMs": 0.199,
+        "p95Ms": 0.263,
+        "reqPerSec": 4950
+      }
+    }
+  ]
+}

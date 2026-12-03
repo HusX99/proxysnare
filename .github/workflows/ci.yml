@@ -1,0 +1,442 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }} (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: proxysnare
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20", "22"]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: proxysnare
+
+      - name: Resolve matching veilbreak ref
+        id: vb_ref
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          CAND_REF: ${{ github.head_ref || github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling veilbreak for unified shield integration tests
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/veilbreak
+          ref: ${{ steps.vb_ref.outputs.ref }}
+          path: veilbreak
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Run Node.js test suite
+        run: npm test
+
+      - name: Verify CLI help, NL dry-run, bundle/snippet, and standalone release build
+        run: |
+          node bin/proxysnare.js --help >/dev/null
+          node bin/proxysnare.js protect --help >/dev/null
+          node bin/proxysnare.js explain "block caido and burp repeater on http://localhost:3000 on port 8080" --json >/dev/null
+          node bin/proxysnare.js bundle --sri >/dev/null
+          node bin/proxysnare.js snippet --unified >/dev/null
+          npm run build:release >/dev/null
+          head -n 1 dist/proxysnare-cli.cjs | grep -qx '#!/usr/bin/env node'
+          unified_bytes="$(wc -c < dist/proxysnare-unified-guard.js)"
+          [ "$unified_bytes" -lt 315000 ]
+          ./dist/proxysnare-cli.cjs --help >/dev/null
+          (cd dist && sha256sum -c SHA256SUMS.txt >/dev/null)
+
+      - name: Verify TypeScript declarations (root + subpath exports)
+        run: |
+          npm install --no-save typescript @types/node
+          trap 'rm -f .ci_typecheck.mts' EXIT
+          cat <<'EOF' > .ci_typecheck.mts
+          import * as root from "proxysnare";
+          import type { ProxySnareNaturalLanguagePlan } from "proxysnare/nl";
+          import {
+            CLEAN_ASCII_PATH_RE,
+            countDuplicateSensitiveHeaders,
+            createProxySnareEngine,
+            evaluatePreBodyMinScore,
+            hasValidPsProofSyntax,
+            parseBrowserMajorChrome,
+            parseBrowserMajorFirefox,
+          } from "proxysnare/detector";
+          import {
+            createProxySnareMiddleware,
+            createProxySnareServer,
+            escapeHtmlAttr,
+            injectGuardIntoHtml,
+            stripScriptBySrc,
+            type ProxySnareStore,
+            type ProxySnareMiddlewareOptions,
+            type ProxySnareServerOptions,
+          } from "proxysnare/middleware";
+          import { buildBrowserGuardScript, escapeInlineJson } from "proxysnare/browser-guard";
+          import { resolvePreset } from "proxysnare/presets";
+          import { createUnifiedMiddleware, createUnifiedShield, type UnifiedShieldOptions, type UnifiedMiddlewareOptions } from "proxysnare/unified";
+          class CustomStore implements ProxySnareStore {
+            async get() { return null; }
+            async set() {}
+            supportsAbortSignal = true as const;
+          }
+          interface AppMiddlewareOptions extends ProxySnareMiddlewareOptions { appTag?: string; }
+          interface AppServerOptions extends ProxySnareServerOptions { appTag?: string; }
+          interface AppUnifiedShieldOptions extends UnifiedShieldOptions { appTag?: string; }
+          interface AppUnifiedMiddlewareOptions extends UnifiedMiddlewareOptions { appTag?: string; }
+          const appOptsCheck: [CustomStore, AppMiddlewareOptions, AppServerOptions, AppUnifiedShieldOptions, AppUnifiedMiddlewareOptions] = [
+            new CustomStore(), {}, {}, {}, {},
+          ];
+          const wrapMw = (opts: AppMiddlewareOptions) => createProxySnareMiddleware(opts);
+          const wrapSrv = (opts: AppServerOptions) => createProxySnareServer(opts);
+          const wrapUniSrv = (opts: AppUnifiedShieldOptions) => createUnifiedShield(opts);
+          const wrapUniMw = (opts: AppUnifiedMiddlewareOptions) => createUnifiedMiddleware(opts);
+          const plan: ProxySnareNaturalLanguagePlan = root.compileNaturalLanguage("block repeater on http://localhost:3000");
+          const preset = resolvePreset("balanced");
+          const eng = createProxySnareEngine({ mode: "observe", trustProxy: ["10.0.0.0/8", "::1/128"] });
+          const pathProt = eng.inspectPathProtection("/api/v1", "/api/v1");
+          const hasOv = eng.hasProtectedOverrideHeader({ "x-original-url": "/api" });
+          const preBody = evaluatePreBodyMinScore({}, { mode: "strict" });
+          const preSess = eng.precheckSessionHeaders(preBody.hdrInfo);
+          const dupHdrs = countDuplicateSensitiveHeaders(["Host", "a"]);
+          const chromeMaj: number = parseBrowserMajorChrome("Chrome/135.0.0.0");
+          const ffMaj: number = parseBrowserMajorFirefox("Firefox/135.0");
+          const syntaxOk: boolean = hasValidPsProofSyntax({});
+          const cleanRe: RegExp = CLEAN_ASCII_PATH_RE;
+          const escAttr: string = escapeHtmlAttr("x");
+          const stripped: string = stripScriptBySrc("<script src='/a.js'></script>", "/a.js", null);
+          const injHtml: string = injectGuardIntoHtml("<html></html>", "/__proxysnare", { lowHtml: "<html></html>", alreadyHasGuard: false, alreadyHasPrepend: false });
+          const escJson: string = escapeInlineJson({ ok: true });
+          const mw = createProxySnareMiddleware({
+            mode: "strict",
+            handshakePowBits: 12,
+            verifyBrowserIntegrity: () => ({ ok: true, cdpActive: false }),
+          });
+          const srv = createProxySnareServer({ target: "http://127.0.0.1:3000" });
+          const uniMw = createUnifiedMiddleware({ mode: "balanced" });
+          const uniSrv = createUnifiedShield({ target: "http://127.0.0.1:3000", mode: "strict" });
+          const uniTicketOk = createUnifiedMiddleware({
+            enableVeilBreakTickets: true,
+            store: { async get() { return null; }, async set() {}, async compareAndSet() { return true; }, async delete() {}, supportsAbortSignal: true },
+          });
+          createUnifiedMiddleware({
+            enableVeilBreakTickets: true,
+            // @ts-expect-error enableVeilBreakTickets:true with external store requires take/delete/del
+            store: { async get() { return null; }, async set() {}, async compareAndSet() { return true; }, supportsAbortSignal: true },
+          });
+          const js: string = buildBrowserGuardScript({ protectedPaths: ["/api", /^\/v1/] });
+          const resetFalseStore = createProxySnareMiddleware({
+            mode: "strict",
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: false, async reset() { return true; } },
+          });
+          const resetOmittedStore = createProxySnareMiddleware({
+            mode: "strict",
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, async reset() { return true; } },
+          });
+          const abortOnlyStore = createProxySnareMiddleware({
+            mode: "strict",
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: true },
+          });
+          createProxySnareMiddleware({
+            mode: "strict",
+            // @ts-expect-error store without reset() must not accept supportsAbortSignal: false
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: false },
+          });
+          createProxySnareMiddleware({
+            mode: "strict",
+            // @ts-expect-error store without reset() must not omit supportsAbortSignal
+            store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; } },
+          });
+          void appOptsCheck; void wrapMw; void wrapSrv; void wrapUniSrv; void wrapUniMw; void uniTicketOk;
+          void plan; void preset; void eng; void mw; void srv; void uniMw; void uniSrv; void js;
+          void pathProt; void hasOv; void preBody; void preSess; void dupHdrs; void chromeMaj; void ffMaj;
+          void syntaxOk; void cleanRe; void escAttr; void stripped; void injHtml; void escJson;
+          void resetFalseStore; void resetOmittedStore; void abortOnlyStore;
+          EOF
+          npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --types node .ci_typecheck.mts
+          CI_REQUIRE_TSC=1 node --test --test-name-pattern "61\.|67\." test/proxysnare.test.js
+
+      - name: Verify npm tarball hygiene (strict allowlist)
+        run: |
+          pack_json="$(npm pack --dry-run --json)"
+          printf '%s\n' "$pack_json" | node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (!Array.isArray(data) || !Array.isArray(data[0]?.files)) {
+              console.error("ERROR: Unexpected npm pack --dry-run --json structure");
+              process.exit(1);
+            }
+            const allowed = (p) =>
+              p === "package.json" ||
+              p === "LICENSE" ||
+              p === "README.md" ||
+              p.startsWith("src/") ||
+              p.startsWith("bin/") ||
+              p.startsWith("docs/") ||
+              p.startsWith("assets/");
+            const bad = data[0].files
+              .map((f) => String(f.path || "").replace(/^\.\//, ""))
+              .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));
+            if (bad.length) {
+              console.error("ERROR: Unexpected artifact(s) leaked into npm tarball:", bad);
+              process.exit(1);
+            }
+            console.log("Verified clean npm tarball (" + data[0].files.length + " files)");
+          '
+
+      - name: Build Linux packages (.deb, .rpm, .apk) via pinned nFPM v2.49.0 & lint packaging templates
+        if: matrix.node == '22'
+        run: |
+          bash -n packaging/aur/PKGBUILD
+          node -e 'JSON.parse(require("node:fs").readFileSync("packaging/scoop/proxysnare.json", "utf8"))'
+          PKG_VER="$(node -p 'require("./package.json").version')"
+          NFPM_VER="$(awk -F'"' '/^version:/ {print $2; exit}' packaging/nfpm.yaml)"
+          if [ "$PKG_VER" != "$NFPM_VER" ]; then
+            echo "ERROR: package.json version ($PKG_VER) != packaging/nfpm.yaml version ($NFPM_VER)" >&2
+            exit 1
+          fi
+          NFPM_VERSION="2.49.0"
+          NFPM_SHA256="2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
+          mkdir -p /tmp/nfpm pkg-out
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            -o /tmp/nfpm/nfpm.tar.gz
+          printf '%s  /tmp/nfpm/nfpm.tar.gz\n' "$NFPM_SHA256" | sha256sum -c -
+          tar -xzf /tmp/nfpm/nfpm.tar.gz -C /tmp/nfpm nfpm
+          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p deb -t pkg-out/
+          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p rpm -t pkg-out/
+          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p apk -t pkg-out/
+          ls -lh pkg-out/
+
+      - name: Upload Linux packages for downstream container verification
+        if: matrix.node == '22'
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxysnare-linux-packages
+          path: proxysnare/pkg-out/*
+          retention-days: 1
+          if-no-files-found: error
+
+  debian-13-package-check:
+    name: Debian 13 (.deb package smoke)
+    needs: test
+    runs-on: ubuntu-latest
+    container: debian:13-slim
+    steps:
+      - name: Download built Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: proxysnare-linux-packages
+          path: packages
+
+      - name: Install .deb and smoke-test CLI inside Debian 13
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          dpkg-deb -c ./packages/proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/LICENSE'
+          dpkg-deb -c ./packages/proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/README.md'
+          apt-get update
+          apt-get install -y --no-install-recommends ./packages/proxysnare_*.deb
+          node -v
+          proxysnare --help >/dev/null
+          out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | node -e '
+            const fs = require("node:fs");
+            const d = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (!d.ok || d.options?.target !== "http://localhost:3000" || d.options?.mode !== "strict") {
+              process.exit(1);
+            }
+          '
+          test -x /usr/bin/proxysnare
+          test -r /usr/share/proxysnare/proxysnare-guard.js
+          test -r /usr/share/proxysnare/proxysnare-unified-guard.js
+          test -r /usr/share/proxysnare/SRI.txt
+
+  linux-distro-package-smoke:
+    name: Fedora 42 / Rocky 9 / Alpine 3.21 package smoke
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: proxysnare-linux-packages
+          path: packages
+
+      - name: Verify .rpm on Fedora 42
+        run: |
+          docker run --rm -v "$PWD/packages:/pkg:ro" fedora:42 sh -eu -c '
+            dnf install -y --setopt=install_weak_deps=False /pkg/proxysnare-*.rpm
+            node -v
+            proxysnare --help >/dev/null
+            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
+            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
+            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
+            test -r /usr/share/doc/proxysnare/LICENSE
+          '
+
+      - name: Verify .rpm on Rocky Linux 9
+        run: |
+          docker run --rm -v "$PWD/packages:/pkg:ro" rockylinux:9 sh -eu -c '
+            dnf module enable -y nodejs:22
+            dnf install -y --setopt=install_weak_deps=False /pkg/proxysnare-*.rpm
+            node -v
+            proxysnare --help >/dev/null
+            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
+            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
+            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
+            test -r /usr/share/doc/proxysnare/LICENSE
+          '
+
+      - name: Verify .apk on Alpine Linux 3.21
+        run: |
+          docker run --rm -v "$PWD/packages:/pkg:ro" alpine:3.21 sh -eu -c '
+            apk add --no-cache --allow-untrusted /pkg/proxysnare_*.apk
+            node -v
+            proxysnare --help >/dev/null
+            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
+            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
+            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
+            test -r /usr/share/doc/proxysnare/LICENSE
+          '
+
+  windows-check:
+    name: Node 22 (Windows 2025)
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: proxysnare
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: proxysnare
+
+      - name: Resolve matching veilbreak ref
+        id: vb_ref
+        shell: bash
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          CAND_REF: ${{ github.head_ref || github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling veilbreak for unified shield tests
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/veilbreak
+          ref: ${{ steps.vb_ref.outputs.ref }}
+          path: veilbreak
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run full Node.js test suite on Windows
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm test
+
+      - name: Verify release build, standalone CLI, and Scoop manifest on Windows
+        shell: pwsh
+        run: |
+          npm run build:release
+          node dist/proxysnare-cli.cjs --help | Out-Null
+          $jsonOut = node dist/proxysnare-cli.cjs explain "protect http://localhost:3000 strict" --json
+          $parsed = $jsonOut | ConvertFrom-Json
+          if (-not $parsed.ok -or $parsed.options.target -ne "http://localhost:3000" -or $parsed.options.mode -ne "strict") {
+            throw "Unexpected explain output: $jsonOut"
+          }
+          $uniBytes = (Get-Item dist/proxysnare-unified-guard.js).Length
+          if ($uniBytes -ge 315000) {
+            throw "Unified guard exceeded 315,000 byte cap: $uniBytes"
+          }
+          Get-Content packaging/scoop/proxysnare.json -Raw | ConvertFrom-Json | Out-Null
+
+  macos-check:
+    name: Node 22 (macOS 15 arm64)
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: proxysnare
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: proxysnare
+
+      - name: Resolve matching veilbreak ref
+        id: vb_ref
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          CAND_REF: ${{ github.head_ref || github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
+            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling veilbreak for unified shield tests
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/veilbreak
+          ref: ${{ steps.vb_ref.outputs.ref }}
+          path: veilbreak
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run full Node.js test suite on macOS
+        run: npm test
+
+      - name: Verify release build, standalone CLI, and checksums on macOS
+        run: |
+          npm run build:release
+          ./dist/proxysnare-cli.cjs --help >/dev/null
+          out="$(./dist/proxysnare-cli.cjs explain "protect http://localhost:3000 strict" --json)"
+          printf '%s\n' "$out" | node -e '
+            const fs = require("node:fs");
+            const d = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (!d.ok || d.options?.target !== "http://localhost:3000" || d.options?.mode !== "strict") process.exit(1);
+          '
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
