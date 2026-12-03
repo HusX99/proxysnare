@@ -216,7 +216,6 @@ function readRequestBody(req, maxBytes = 1024 * 1024, timeoutMs = 15_000) {
         if (typeof req.pause === "function") req.pause();
         finish(Object.assign(new Error("REQUEST_BODY_TIMEOUT"), { statusCode: 408 }));
       }, timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
     }
   });
 }
@@ -480,7 +479,6 @@ function createProxySnareMiddleware(options = {}) {
         settled = true;
         reject(Object.assign(new Error(label), { code: label, retryable: true, statusCode: 503 }));
       }, timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
       p.then(
         (v) => {
           if (settled) return;
@@ -643,7 +641,6 @@ function createProxySnareMiddleware(options = {}) {
             _writeSkipped: true,
           }));
         }, remMs);
-        if (typeof timer.unref === "function") timer.unref();
       });
     }
   };

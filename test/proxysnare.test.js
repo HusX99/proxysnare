@@ -23406,7 +23406,7 @@ test("52. Pass-32 audit regressions (open shadow-root inline handler discovery, 
           if (onPollTimer) onPollTimer(pollTimerCount);
         }
         const t = globalThis.setTimeout(fn, delay, ...rest);
-        if (t && typeof t.unref === "function") t.unref();
+        if (Number(delay) > 250 && t && typeof t.unref === "function") t.unref();
         return t;
       };
       const vmNowBase = Date.now();
