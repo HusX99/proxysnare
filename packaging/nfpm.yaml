@@ -1,0 +1,63 @@
+# Declarative nFPM specification for ProxySnare (.deb, .rpm, .apk)
+# Build release artifacts first:
+#   npm run build:release
+# Package with nFPM v2.49.0:
+#   nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+#   nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+#   nfpm package -f packaging/nfpm.yaml -p apk -t dist/
+name: proxysnare
+arch: all
+platform: linux
+version: "2.1.0"
+release: "1"
+section: net
+priority: optional
+maintainer: "Houssem eddine Benazzi <husx99@users.noreply.github.com>"
+vendor: "HusX99"
+homepage: "https://github.com/HusX99/proxysnare"
+license: "MIT"
+description: |
+  Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense.
+  Installs the standalone proxysnare CLI (/usr/bin/proxysnare) and SRI-pinned
+  browser guard bundles (/usr/share/proxysnare/), including the unified
+  ProxySnare + VeilBreak guard.
+
+depends:
+  - nodejs
+
+overrides:
+  deb:
+    depends:
+      - "nodejs (>= 20)"
+  rpm:
+    depends:
+      - "nodejs >= 20"
+  apk:
+    depends:
+      - "nodejs>=20"
+
+contents:
+  - src: ./dist/proxysnare-cli.cjs
+    dst: /usr/bin/proxysnare
+    file_info:
+      mode: 0755
+  - src: ./dist/proxysnare-guard.js
+    dst: /usr/share/proxysnare/proxysnare-guard.js
+    file_info:
+      mode: 0644
+  - src: ./dist/proxysnare-unified-guard.js
+    dst: /usr/share/proxysnare/proxysnare-unified-guard.js
+    file_info:
+      mode: 0644
+  - src: ./dist/SRI.txt
+    dst: /usr/share/proxysnare/SRI.txt
+    file_info:
+      mode: 0644
+  - src: ./LICENSE
+    dst: /usr/share/doc/proxysnare/LICENSE
+    file_info:
+      mode: 0644
+  - src: ./README.md
+    dst: /usr/share/doc/proxysnare/README.md
+    file_info:
+      mode: 0644

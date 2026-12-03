@@ -1,0 +1,38 @@
+{
+  "version": "2.1.0",
+  "description": "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (PS_ECDH_V2)",
+  "homepage": "https://github.com/HusX99/proxysnare",
+  "license": "MIT",
+  "suggest": {
+    "Node.js >= 20": [
+      "nodejs-lts",
+      "nodejs"
+    ]
+  },
+  "url": [
+    "https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare-cli.cjs",
+    "https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare-guard.js",
+    "https://github.com/HusX99/proxysnare/releases/download/v2.1.0/proxysnare-unified-guard.js",
+    "https://github.com/HusX99/proxysnare/releases/download/v2.1.0/SRI.txt"
+  ],
+  "hash": [
+    "ea0e6d0bd94d0a5c2eed3f89f3e47e5ea3dea7c95b30c5fe0c01c4e9e62ce5e2",
+    "e34898ae34037cc6641b05ac1979c03cb73cb5872f3a452370f93f400b6d9cda",
+    "df230bba941b7f9f962aa101d30c9864498e7fe0a62c669692be26e43b6bd67d",
+    "1ae43a36d369a40125f0ea69d7cf5098e80d088febd93f944291d6df735af168"
+  ],
+  "pre_install": "Set-Content -Path \"$dir\\proxysnare.cmd\" -Value '@node \"%~dp0proxysnare-cli.cjs\" %*' -Encoding ASCII",
+  "bin": "proxysnare.cmd",
+  "checkver": "github",
+  "autoupdate": {
+    "url": [
+      "https://github.com/HusX99/proxysnare/releases/download/v$version/proxysnare-cli.cjs",
+      "https://github.com/HusX99/proxysnare/releases/download/v$version/proxysnare-guard.js",
+      "https://github.com/HusX99/proxysnare/releases/download/v$version/proxysnare-unified-guard.js",
+      "https://github.com/HusX99/proxysnare/releases/download/v$version/SRI.txt"
+    ],
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
+}

@@ -1,17 +1,72 @@
 "use strict";
 
-const { createProxySnareEngine, normalizeMode, sha256Hex, hmacSha256Hex } = require("./detector.js");
-const { buildBrowserGuardScript } = require("./browser-guard.js");
-const { createProxySnareMiddleware, createProxySnareServer } = require("./middleware.js");
+const { SECURITY_PRESETS, VALID_MODES, resolvePreset } = require("./presets.js");
+const {
+  PROXY_LEAK_HEADERS,
+  createProxySnareEngine,
+  normalizeMode,
+  normalizePathname,
+  CLEAN_ASCII_PATH_RE,
+  stripSchemeAndAuthority,
+  normalizeHostDefaultPort,
+  parseHttpOriginHost,
+  parseBrowserMajorChrome,
+  parseBrowserMajorFirefox,
+  isCliOrProxyUa,
+  isAiCrawlerRequest,
+  countDuplicateSensitiveHeaders,
+  hasValidPsProofSyntax,
+  evaluatePreBodyMinScore,
+  verifyPowSolution,
+  solvePowChallenge,
+  sha256Hex,
+  safeEqualHex,
+  hmacSha256Hex,
+} = require("./detector.js");
+const { buildBrowserGuardScript, computeGuardIntegrity, escapeInlineJson } = require("./browser-guard.js");
+const {
+  createProxySnareMiddleware,
+  createProxySnareServer,
+  injectGuardIntoHtml,
+  stripScriptBySrc,
+  escapeHtmlAttr,
+} = require("./middleware.js");
+const { createUnifiedMiddleware, createUnifiedShield } = require("./unified.js");
 const { compileNaturalLanguage } = require("./nl.js");
 
 module.exports = {
+  PROXY_LEAK_HEADERS,
+  SECURITY_PRESETS,
+  VALID_MODES,
+  resolvePreset,
   createProxySnareEngine,
   createProxySnareMiddleware,
   createProxySnareServer,
+  createUnifiedMiddleware,
+  createUnifiedShield,
   buildBrowserGuardScript,
+  computeGuardIntegrity,
+  escapeInlineJson,
+  injectGuardIntoHtml,
+  stripScriptBySrc,
+  escapeHtmlAttr,
   compileNaturalLanguage,
   normalizeMode,
+  normalizePathname,
+  CLEAN_ASCII_PATH_RE,
+  stripSchemeAndAuthority,
+  normalizeHostDefaultPort,
+  parseBrowserMajorChrome,
+  parseBrowserMajorFirefox,
+  parseHttpOriginHost,
+  isCliOrProxyUa,
+  isAiCrawlerRequest,
+  countDuplicateSensitiveHeaders,
+  hasValidPsProofSyntax,
+  evaluatePreBodyMinScore,
+  verifyPowSolution,
+  solvePowChallenge,
   sha256Hex,
+  safeEqualHex,
   hmacSha256Hex,
 };

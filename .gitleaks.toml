@@ -1,0 +1,11 @@
+title = "ProxySnare Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow synthetic 32-byte passNN-* HMAC test fixture literals in test/proxysnare.test.js"
+regexTarget = "line"
+regexes = [
+  '''^\s*secret:\s*"pass\d+-[a-z0-9-]+",?$''',
+]

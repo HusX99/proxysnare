@@ -1,0 +1,159 @@
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trivy-fs:
+    name: Trivy Filesystem Scan (SARIF + CRITICAL Gate)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy filesystem scan (SARIF report)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "sarif"
+          output: "trivy-results.sarif"
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF report to GitHub Code Scanning
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: "trivy-results.sarif"
+
+      - name: Enforce hard CRITICAL CVE gate (Trivy FS)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "table"
+          severity: "CRITICAL"
+          ignore-unfixed: true
+          exit-code: "1"
+
+  gitleaks:
+    name: Gitleaks Secret Scan (v8.30.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run pinned Gitleaks v8.30.1 scan
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          mkdir -p /tmp/gitleaks
+          trap 'rm -rf /tmp/gitleaks' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o /tmp/gitleaks/gitleaks.tar.gz
+          printf '%s  /tmp/gitleaks/gitleaks.tar.gz\n' "$GITLEAKS_SHA256" | sha256sum -c -
+          tar -xzf /tmp/gitleaks/gitleaks.tar.gz -C /tmp/gitleaks gitleaks
+          /tmp/gitleaks/gitleaks version
+          /tmp/gitleaks/gitleaks dir . --no-banner --redact
+
+  node-supply-chain:
+    name: Node.js Zero-Dependency & Supply-Chain Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify zero runtime dependencies and zero Python files
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const runtimeDeps = Object.keys(pkg.dependencies || {});
+            const optionalDeps = Object.keys(pkg.optionalDependencies || {});
+            if (runtimeDeps.length > 0 || optionalDeps.length > 0) {
+              console.error("ERROR: ProxySnare must have zero runtime dependencies:", { runtimeDeps, optionalDeps });
+              process.exit(1);
+            }
+            console.log("Verified zero runtime dependencies in package.json (version " + pkg.version + ")");
+          '
+          py_files="$(find . -path './.git' -prune -o -name '*.py' -print)"
+          if [ -n "$py_files" ]; then
+            echo "ERROR: Unexpected Python file(s) found in repository:" >&2
+            printf '%s\n' "$py_files" >&2
+            exit 1
+          fi
+
+      - name: Verify strict npm pack allowlist
+        run: |
+          set -euo pipefail
+          pack_json="$(npm pack --dry-run --json)"
+          printf '%s\n' "$pack_json" | node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (!Array.isArray(data) || !Array.isArray(data[0]?.files)) {
+              console.error("ERROR: Unexpected npm pack --dry-run --json structure");
+              process.exit(1);
+            }
+            const allowed = (p) =>
+              p === "package.json" ||
+              p === "LICENSE" ||
+              p === "README.md" ||
+              p.startsWith("src/") ||
+              p.startsWith("bin/") ||
+              p.startsWith("docs/") ||
+              p.startsWith("assets/");
+            const forbidden = new Set([
+              "Dockerfile",
+              ".dockerignore",
+              "renovate.json",
+              ".gitleaks.toml",
+              ".coderabbit.yaml",
+              "flake.nix",
+            ]);
+            const bad = data[0].files
+              .map((f) => String(f.path || "").replace(/^\.\//, ""))
+              .filter(
+                (p) =>
+                  !allowed(p) ||
+                  forbidden.has(p) ||
+                  /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) ||
+                  p.split("/").includes("__pycache__")
+              );
+            if (data[0].files.length === 0 || bad.length > 0) {
+              console.error("ERROR: Unexpected artifact(s) leaked into npm tarball:", bad);
+              process.exit(1);
+            }
+            console.log("Verified clean npm tarball (" + data[0].files.length + " files)");
+          '
+
+      - name: Run npm audit --omit=dev
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+            npm audit --omit=dev
+          else
+            audit_dir="$(mktemp -d)"
+            trap 'rm -rf "$audit_dir"' EXIT
+            cp package.json "$audit_dir/package.json"
+            (
+              cd "$audit_dir"
+              npm install --package-lock-only --ignore-scripts --omit=dev
+              npm audit --omit=dev
+            )
+          fi
