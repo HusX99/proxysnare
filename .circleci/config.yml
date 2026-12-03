@@ -1,0 +1,63 @@
+# CircleCI v2.1 configuration — adapted from official CircleCI cimg/node template
+version: 2.1
+
+jobs:
+  build-and-test:
+    docker:
+      - image: cimg/node:22.14
+    working_directory: ~/workspace/proxysnare
+    steps:
+      - checkout
+
+      - run:
+          name: Checkout matching VeilBreak sibling repository for unified guard verification
+          command: |
+            VB_URL="https://github.com/HusX99/veilbreak.git"
+            CAND="${CIRCLE_BRANCH:-${CIRCLE_TAG:-main}}"
+            if [ -n "${CIRCLE_TAG:-}" ] && git ls-remote --exit-code --tags "$VB_URL" "refs/tags/${CAND}" >/dev/null 2>&1; then
+              VB_BRANCH="$CAND"
+            elif git ls-remote --exit-code --heads "$VB_URL" "refs/heads/${CAND}" >/dev/null 2>&1; then
+              VB_BRANCH="$CAND"
+            else
+              VB_BRANCH="main"
+            fi
+            git clone --depth 1 --branch "$VB_BRANCH" "$VB_URL" ~/workspace/veilbreak
+
+      - run:
+          name: Build standalone release bundles & verify npm tarball allowlist
+          command: |
+            npm run build:release
+            ./dist/proxysnare-cli.cjs --help >/dev/null
+            (cd dist && sha256sum -c SHA256SUMS.txt)
+            npm pack --dry-run
+            mkdir -p /tmp/proxysnare-artifacts
+            cp -a dist/. /tmp/proxysnare-artifacts/
+            rm -rf dist
+
+      - store_artifacts:
+          path: /tmp/proxysnare-artifacts
+          destination: proxysnare-release
+
+      - restore_cache:
+          keys:
+            - proxysnare-ts-v1-{{ arch }}
+
+      - run:
+          name: Install TypeScript compiler for strict declaration checks
+          command: npm install --no-save typescript @types/node
+
+      - save_cache:
+          key: proxysnare-ts-v1-{{ arch }}
+          paths:
+            - node_modules
+
+      - run:
+          name: Run full ProxySnare + Unified VeilBreak test & TypeScript suite
+          environment:
+            CI_REQUIRE_TSC: "1"
+          command: npm test
+
+workflows:
+  ci:
+    jobs:
+      - build-and-test
