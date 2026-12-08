@@ -32428,3 +32428,139 @@ void snap; void pp; void ov; void ps; void mw; void countDuplicateSensitiveHeade
     }
   });
 });
+
+test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata script/document lockdown, disabled /boot, quarantine & uBOL sandbox", async () => {
+  const vm = require("node:vm");
+  const veilbreak = require("../../veilbreak/src/index.js");
+  const origin = http.createServer((req, res) => {
+    if (req.url === "/__vibeslayer/lease" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><html><head><meta charset='utf-8'><title>Hardened</title></head><body><div id='app'></div></body></html>");
+  });
+  await new Promise((r) => origin.listen(0, "127.0.0.1", r));
+  const originPort = origin.address().port;
+
+  const shield = createUnifiedShield({
+    target: `http://127.0.0.1:${originPort}`,
+    veilbreak,
+    mode: "strict",
+    bindIp: false,
+    handshakePowBits: 10,
+    requireGuardIntegrity: true,
+    requireSignedContext: true,
+    blockConsoleEval: true,
+    stealthMode: true,
+    disableBootEndpoint: true,
+    disallowIframeBoot: true,
+    enforceScriptFetchDest: true,
+    violationQuarantine: true,
+    quarantineIpHardThreshold: 3,
+    basePath: "/_s",
+    veilbreakBasePath: "/_v",
+    protectedPaths: ["/__vibeslayer/lease"],
+    secret: "ps-stealth-test-secret-0123456789abcdef",
+    sri: true,
+    enablePlayground: false,
+    enableVeilBreakTickets: false,
+    exposeDebugHeaders: false,
+    veilbreakOptions: { autoBlockPage: false, requireFetchMetadata: true },
+  });
+  await shield.listen(0, "127.0.0.1");
+  const port = shield.server.address().port;
+
+  const sendReq = (p, headers = {}, method = "GET", body = null) =>
+    new Promise((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+      });
+      r.on("error", reject);
+      if (body) r.write(body);
+      r.end();
+    });
+
+  try {
+    const uaA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+    const uaB = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
+
+    // 1) Sec-Fetch-Dest: empty on /_s/guard.js MUST be rejected (403); script MUST pass with Vary: Accept-Encoding, Sec-Fetch-Dest
+    const gBad = await sendReq(`/_s/guard.js?v=${shield.guardVersion}`, {
+      "User-Agent": uaA, "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+    });
+    assert.equal(gBad.status, 403);
+
+    const gOk = await sendReq(`/_s/guard.js?v=${shield.guardVersion}`, {
+      "User-Agent": uaA, "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+    });
+    assert.equal(gOk.status, 200);
+    assert.equal(gOk.headers["vary"], "Accept-Encoding, Sec-Fetch-Dest");
+    new vm.Script(gOk.body);
+    for (const sym of ["PS_POW_V2", "PS_ECDH_V2", "VB_HS_V3", "VB_HS_V4", "__psGuardMain", "computeRuntimeGuardHash", "solvePow", "collectVeilBreakProof"]) {
+      assert.equal(gOk.body.includes(sym), false, `Stealth guard.js MUST NOT expose plaintext symbol '${sym}'`);
+    }
+    assert.ok(gOk.body.includes("allow-same-origin"), "Fresh-realm iframe MUST set sandbox='allow-same-origin'");
+
+    // 2) /_s/boot disabled -> 404
+    const bootRes = await sendReq("/_s/boot", {
+      "User-Agent": uaA, "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+    });
+    assert.equal(bootRes.status, 404);
+
+    // 3) disallowIframeBoot: iframe navigation gets NO data-ps-boot; document navigation gets data-ps-boot
+    const hIframe = await sendReq("/", {
+      "User-Agent": uaA, "Accept": "text/html", "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe",
+    });
+    assert.equal(hIframe.body.includes("data-ps-boot"), false);
+
+    const hDoc = await sendReq("/", {
+      "User-Agent": uaA, "Accept": "text/html", "Accept-Language": "en-US", "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+    });
+    assert.equal(hDoc.body.includes("data-ps-boot"), true);
+
+    // 4) Forged V3 handshake from uaA -> rejected AND immediately quarantines (IP, uaA), NOT (IP, uaB)!
+    const m = hDoc.body.match(/data-ps-boot="([^"]+)"/);
+    const boot = JSON.parse(Buffer.from(m[1], "base64url").toString("utf8"));
+    let pow = "0";
+    for (let i = 0; i < 200000; i++) {
+      const h = crypto.createHash("sha256").update(`${shield.engine.powPrefix}|${boot.challenge}|${i.toString(36)}`).digest();
+      if (Math.clz32(h.readUInt32BE(0)) >= boot.difficulty) { pow = i.toString(36); break; }
+    }
+    const hsForged = await sendReq(
+      "/_s/handshake",
+      { "User-Agent": uaA, "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty", "Content-Type": "application/json", "Origin": `http://127.0.0.1:${port}` },
+      "POST",
+      JSON.stringify({
+        protocol: "PS_ECDH_V2", clientPubB64: "B" + "A".repeat(86) + "=", bootToken: boot.bootToken, powNonce: pow,
+        guardHash: shield.guardHash, cdpActive: false,
+        browserProof: { v: 3, ch: boot.challenge, s: 0, f: 0, p: "Win32", cdp: 0, wr: "ANGLE", wk: 1, ms: 50, d: "0".repeat(64) },
+      })
+    );
+    assert.equal(hsForged.status, 403);
+    assert.equal(shield.engine.isQuarantined({ ip: "127.0.0.1", userAgent: uaA }), true);
+    assert.equal(shield.engine.isQuarantined({ ip: "127.0.0.1", userAgent: uaB }), false);
+
+    // Quarantined uaA gets NO data-ps-boot on reload; clean uaB STILL gets data-ps-boot
+    const hDocA2 = await sendReq("/", {
+      "User-Agent": uaA, "Accept": "text/html", "Accept-Language": "en-US", "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+    });
+    assert.equal(hDocA2.body.includes("data-ps-boot"), false);
+
+    const hDocB = await sendReq("/", {
+      "User-Agent": uaB, "Accept": "text/html", "Accept-Language": "en-US", "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+    });
+    assert.equal(hDocB.body.includes("data-ps-boot"), true);
+
+    // 5) 3 hard strikes across distinct UAs triggers IP-wide quarantine
+    shield.engine.recordHandshakeViolation({ ip: "127.0.0.1", userAgent: "ua-rot-1", hard: true });
+    shield.engine.recordHandshakeViolation({ ip: "127.0.0.1", userAgent: "ua-rot-2", hard: true });
+    assert.equal(shield.engine.isQuarantined({ ip: "127.0.0.1", userAgent: uaB }), true, "IP-wide quarantine MUST trigger after quarantineIpHardThreshold hard strikes");
+  } finally {
+    await shield.close();
+    origin.close();
+  }
+});

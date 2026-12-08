@@ -355,7 +355,7 @@ function hasRequestBodyHeader(headers) {
 
 function isHtmlBootstrapNavigation(
   req,
-  { blockAiCrawlers = true, fromTrustedProxy = false, strictConnectionCheck = true, precheckedClean = false, skipCliCheck = false } = {}
+  { blockAiCrawlers = true, fromTrustedProxy = false, strictConnectionCheck = true, precheckedClean = false, skipCliCheck = false, disallowIframeBoot = false } = {}
 ) {
   const headers = req.headers || {};
   if (req.method !== "GET") return false;
@@ -369,7 +369,9 @@ function isHtmlBootstrapNavigation(
   if (headers["x-original-url"] || headers["x-rewrite-url"]) return false;
   const claimsModern = parseBrowserMajorChrome(ua) >= 80 || parseBrowserMajorFirefox(ua) >= 90;
   if (claimsModern || sfm || sfd) {
-    const validDest = sfd === "document" || (sfd === "iframe" && (sfs === "same-origin" || sfs === "same-site"));
+    const validDest = disallowIframeBoot
+      ? sfd === "document"
+      : (sfd === "document" || (sfd === "iframe" && (sfs === "same-origin" || sfs === "same-site")));
     if (sfm !== "navigate" || !validDest) return false;
   }
   if (claimsModern && strictConnectionCheck && !fromTrustedProxy && String(headers["connection"] || "").trim().toLowerCase() === "close") return false;
@@ -399,6 +401,9 @@ function createProxySnareMiddleware(options = {}) {
       ? Boolean(options.requireVeilBreak)
       : typeof options.verifyBrowserIntegrity === "function";
   const isReverseProxy = Boolean(options._reverseProxy);
+  const disableBootEndpoint = Boolean(options.disableBootEndpoint);
+  const enforceScriptFetchDest = Boolean(options.enforceScriptFetchDest);
+  const disallowIframeBoot = Boolean(options.disallowIframeBoot);
   const bodyReadTimeoutMs = Number.isFinite(options.bodyReadTimeoutMs) && options.bodyReadTimeoutMs > 0 ? options.bodyReadTimeoutMs : 15_000;
   const parseReqBody = options.parseReqBody !== false;
   const extStore = options.store && typeof options.store.get === "function" && typeof options.store.set === "function" ? options.store : null;
@@ -1573,6 +1578,12 @@ function createProxySnareMiddleware(options = {}) {
     collectConsoleEvalTelemetry: collectCeTelemetry,
     requireGuardIntegrity: engine.requireGuardIntegrity,
     failClosedOnTamper: engine.mode !== "off" && engine.mode !== "monitor",
+    stealthMode: engine.stealthMode,
+    disableBootEndpoint,
+    powPrefix: engine.powPrefix,
+    hkdfPrefix: engine.hkdfPrefix,
+    signPrefix: engine.signPrefix,
+    mangleSeed: engine.mangleSeed,
     embeddedVeilBreakScript: embeddedVbSrc,
   });
   const staticGuardBuf = Buffer.from(staticGuardJs, "utf8");
@@ -1627,6 +1638,12 @@ function createProxySnareMiddleware(options = {}) {
             collectConsoleEvalTelemetry: collectCeTelemetry,
             requireGuardIntegrity: engine.requireGuardIntegrity,
             failClosedOnTamper: engine.mode !== "monitor" && engine.mode !== "off",
+            stealthMode: engine.stealthMode,
+            disableBootEndpoint,
+            powPrefix: engine.powPrefix,
+            hkdfPrefix: engine.hkdfPrefix,
+            signPrefix: engine.signPrefix,
+            mangleSeed: engine.mangleSeed,
             embeddedVeilBreakScript: embeddedVbSrc,
           }),
           "utf8"
@@ -1731,11 +1748,24 @@ function createProxySnareMiddleware(options = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && pathname === guardRoutePath) {
       const isHead = req.method === "HEAD";
       if (useStaticSri || engine.mode === "off") {
+        if (enforceScriptFetchDest && engine.mode !== "off") {
+          const { fromTrustedProxy } = getTrustInfo();
+          const hdrCheck = validateHandshakeClientHeaders(req, engine.mode, {
+            requireScriptDest: true,
+            fromTrustedProxy,
+            blockAiCrawlers: engine.blockAiCrawlers,
+          });
+          if (!hdrCheck.ok) {
+            sendJson(res, hdrCheck.status, { ok: false, error: hdrCheck.error }, {}, isHead, req);
+            return true;
+          }
+        }
         const query = qIdxUrl >= 0 ? urlStr.slice(qIdxUrl + 1) : "";
         const hasMatchingVer = guardVerQueryRe.test(query);
         const ccVal = hasMatchingVer
           ? "public, max-age=31536000, immutable, no-transform"
           : "public, no-cache, no-transform";
+        const varyVal = enforceScriptFetchDest ? "Accept-Encoding, Sec-Fetch-Dest" : "Accept-Encoding";
         const asset = pickStaticGuardEncoding(req);
         const inm = String(req.headers["if-none-match"] || "").trim();
         const inmMatches =
@@ -1748,7 +1778,7 @@ function createProxySnareMiddleware(options = {}) {
           res.writeHead(304, {
             ETag: asset.etag,
             "Cache-Control": ccVal,
-            Vary: "Accept-Encoding",
+            Vary: varyVal,
           });
           res.end();
           return true;
@@ -1757,7 +1787,7 @@ function createProxySnareMiddleware(options = {}) {
           "Content-Type": "application/javascript; charset=utf-8",
           "Cache-Control": ccVal,
           ETag: asset.etag,
-          Vary: "Accept-Encoding",
+          Vary: varyVal,
           ...(asset.enc ? { "Content-Encoding": asset.enc } : {}),
           "X-Content-Type-Options": "nosniff",
           "Content-Length": asset.buf.length,
@@ -1805,6 +1835,10 @@ function createProxySnareMiddleware(options = {}) {
     }
 
     if (req.method === "GET" && pathname === bootRoutePath) {
+      if (disableBootEndpoint) {
+        sendJson(res, 404, { ok: false, error: "NOT_FOUND" }, {}, false, req);
+        return true;
+      }
       const { expressTrustsProxy, remoteInTrustedProxies, fromTrustedProxy } = getTrustInfo();
       const hdrCheck = validateHandshakeClientHeaders(req, engine.mode, {
         fromTrustedProxy,
@@ -1815,6 +1849,10 @@ function createProxySnareMiddleware(options = {}) {
         return true;
       }
       const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+      if (engine.isQuarantined({ ip, userAgent: req.headers["user-agent"] || "" })) {
+        sendJson(res, 403, { ok: false, error: "REPEATER_OR_PROXY_BLOCKED" }, {}, false, req);
+        return true;
+      }
       if (!engine.allowBoot(ip)) {
         sendJson(res, 429, { ok: false, error: "HANDSHAKE_RATE_LIMITED" });
         return true;
@@ -1842,6 +1880,11 @@ function createProxySnareMiddleware(options = {}) {
         return true;
       }
       const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+      const reqUa = req.headers["user-agent"] || "";
+      if (engine.mode !== "off" && engine.mode !== "monitor" && engine.isQuarantined({ ip, userAgent: reqUa })) {
+        sendJson(res, 403, { ok: false, error: "REPEATER_OR_PROXY_BLOCKED" }, {}, false, req);
+        return true;
+      }
       if (!engine.allowHandshake(ip)) {
         sendJson(res, 429, { ok: false, error: "HANDSHAKE_RATE_LIMITED" }, {}, false, req);
         return true;
@@ -1898,6 +1941,13 @@ function createProxySnareMiddleware(options = {}) {
           userAgent: ua,
         });
         if (!bootRes.ok) {
+          if (enforcing && bootRes.error !== "BOOT_CAPACITY_EXCEEDED") {
+            engine.recordHandshakeViolation({
+              ip,
+              userAgent: ua,
+              hard: bootRes.error === "BOOT_TOKEN_REPLAYED_OR_INVALID" || bootRes.error === "BOOT_TOKEN_UA_MISMATCH",
+            });
+          }
           sendJson(res, bootRes.error === "BOOT_CAPACITY_EXCEEDED" ? 503 : 403, { ok: false, error: bootRes.error }, {}, false, req);
           return true;
         }
@@ -1938,11 +1988,13 @@ function createProxySnareMiddleware(options = {}) {
       const isTamperSentinel = suppliedHash === "tampered_subtle" || suppliedHash === "tampered_guard" || suppliedHash === "tampered_console";
       if (enforcing) {
         if (isTamperSentinel) {
+          engine.recordHandshakeViolation({ ip, userAgent: ua, hard: true });
           sendJson(res, 403, { ok: false, error: "GUARD_INTEGRITY_MISMATCH" });
           return true;
         }
         if (engine.requireGuardIntegrity) {
           if (!suppliedHash || !safeEqualHex(suppliedHash, expectedGuardHash)) {
+            engine.recordHandshakeViolation({ ip, userAgent: ua, hard: true });
             sendJson(res, 403, { ok: false, error: "GUARD_INTEGRITY_MISMATCH" });
             return true;
           }
@@ -1951,6 +2003,7 @@ function createProxySnareMiddleware(options = {}) {
 
       // Active CDP gate at handshake strictly honors engine.blockCdpActive (so explicit blockCdpActive:false / unified antiCdp:false is never overridden!)
       if (enforcing && engine.blockCdpActive && hsBody.cdpActive === true) {
+        engine.recordHandshakeViolation({ ip, userAgent: ua, hard: true });
         sendJson(res, 403, { ok: false, error: "CDP_ACTIVE_DENIED" });
         return true;
       }
@@ -1974,13 +2027,22 @@ function createProxySnareMiddleware(options = {}) {
           bv = { ok: false, blocked: true, reasons: ["BROWSER_INTEGRITY_ERROR"] };
         }
         if (bv && (bv.blocked || bv.ok === false) && engine.mode !== "monitor") {
+          const vbReasons = Array.isArray(bv.reasons) ? bv.reasons : [];
+          const hardVb =
+            (Number(bv.score) || 0) >= 6 ||
+            vbReasons.includes("BROWSER_WITNESS_MISMATCH") ||
+            vbReasons.includes("BROWSER_PROOF_DIGEST_MISMATCH") ||
+            vbReasons.includes("BROWSER_PROOF_INVALID") ||
+            vbReasons.includes("CDP_ACTIVE_DENIED");
+          engine.recordHandshakeViolation({ ip, userAgent: ua, hard: hardVb });
           const errPayload = exposeDebugHeaders
-            ? { ok: false, error: "BROWSER_INTEGRITY_FAILED", reasons: bv.reasons || [] }
+            ? { ok: false, error: "BROWSER_INTEGRITY_FAILED", reasons: vbReasons }
             : { ok: false, error: "BROWSER_INTEGRITY_FAILED" };
           sendJson(res, 403, errPayload);
           return true;
         }
         if (enforcing && engine.blockCdpActive && bv && bv.cdpActive === true) {
+          engine.recordHandshakeViolation({ ip, userAgent: ua, hard: true });
           sendJson(res, 403, { ok: false, error: "CDP_ACTIVE_DENIED" });
           return true;
         }
@@ -3481,13 +3543,15 @@ function createProxySnareServer(options = {}) {
                           strictConnectionCheck: middleware.engine.mode !== "balanced",
                           precheckedClean: psClean,
                           skipCliCheck: psClean && middleware.engine.blockAutomationOnAllRoutes,
+                          disallowIframeBoot: Boolean(options.disallowIframeBoot),
                         }));
                     if (eligibleForBoot) {
                       const ip = middleware.engine.extractClientIp(req, false, htmlFromTp);
-                      if (middleware.engine.allowHtmlBoot(ip)) {
+                      const htmlUa = String(req.headers["user-agent"] || "");
+                      if (!middleware.engine.isQuarantined({ ip, userAgent: htmlUa }) && middleware.engine.allowHtmlBoot(ip)) {
                         htmlBoot = middleware.engine.issueBootChallenge({
                           ip,
-                          userAgent: String(req.headers["user-agent"] || ""),
+                          userAgent: htmlUa,
                         });
                       }
                     }

@@ -26,6 +26,7 @@ export interface UnifiedShieldBaseOptions extends Omit<ProxySnareMiddlewareBaseO
   veilbreak?: unknown;
   veilbreakBasePath?: string;
   veilbreakOptions?: Record<string, unknown>;
+  attestSecret?: Buffer | string;
   antiCdp?: boolean;
   allowDevTools?: boolean;
   autoBlockPage?: boolean;

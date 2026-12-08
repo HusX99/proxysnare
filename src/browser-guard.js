@@ -65,6 +65,182 @@ function computeGuardIntegrity(scriptSource) {
 /**
  * Generates the zero-dependency browser guard served at `/__proxysnare/guard.js`.
  */
+function encodeXorAscii(str, seed) {
+  const bytes = Buffer.from(String(str || ""), "utf8");
+  const mask = crypto.createHmac("sha256", String(seed || "ps")).update(bytes).digest();
+  const a = new Array(bytes.length);
+  const b = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    const m = mask[i % mask.length];
+    a[i] = m;
+    b[i] = bytes[i] ^ m;
+  }
+  return { a, b };
+}
+
+const STEALTH_RENAME_LIST = [
+  "__psGuardMain", "INITIAL_BOOT_INLINE", "INITIAL_BOOT_ARG",
+  "computeRuntimeGuardHash", "computeGuardHashWithRealm", "finalizeGuardHashWithRealm",
+  "buildRuntimeContextHeader", "solvePow", "acquireBootChallenge", "ensureSession",
+  "signRequestFields", "parseBootAttr", "collectVeilBreakProof",
+  "verifyAllIntrinsicsWithRealm", "checkGuardIdentityFast", "checkSubtleIdentityFast",
+  "openVerifiedFreshRealm", "openBaseFreshRealm", "runHardwareProbes",
+  "mergeLiveDynamicSignals", "probeCdpWithConsole", "getProbePromise",
+  "_privateVbApi", "__VB_PRIVATE_REGISTER__", "__PS_ON_FRESH_REALM__",
+  "__PS_SYNC_CDP__", "__PS_SHA256_HEX__", "__PS_SHA256_BYTES_HEX__",
+  "sha256WsHexSync", "sha256WordsFromBytes", "sha256HexSync",
+  "sha256CompressPadded", "padSha256Into",
+  "proxySnareFetch", "proxySnareXhrSend", "proxySnareXhrOpen",
+  "proxySnareXhrSetHdr", "proxySnareXhrAbort", "proxySnareXhrOverrideMime",
+  "isGuardControlPath", "isProtectedPath", "isNativeNamed",
+  "ALLOW_DEVTOOLS", "BLOCK_CDP_ACTIVE", "BLOCK_CONSOLE_EVAL",
+  "REQUIRE_GUARD_INTEGRITY", "FAIL_CLOSED_ON_TAMPER", "SERVER_ECDSA_PUB",
+  "EMBEDDED_VB", "STEALTH_MODE", "DISABLE_BOOT_ENDPOINT",
+  "UNIFIED_MODE", "POLICY_LOCKED", "SUSPICIOUS_CLICK_TTL_MS",
+  "captureInteraction", "hmacSha256Hex", "sha256Bytes", "concatU8",
+  "_POW_PFX", "_HKDF_PFX", "_SIGN_PFX",
+];
+
+function mangleStealthGuard(src, seedHex = "0") {
+  const tag = crypto.createHash("sha256").update(`PS_MANGLE|${seedHex}`).digest("hex").slice(0, 4);
+  const renameMap = new Map();
+  for (let i = 0; i < STEALTH_RENAME_LIST.length; i++) {
+    renameMap.set(STEALTH_RENAME_LIST[i], `_${tag}${i.toString(36)}`);
+  }
+  const n = src.length;
+  const out = [];
+  let i = 0;
+  let prevSigType = "punct"; // "ident" | "num" | "str" | "close" | "punct"
+  let prevSigVal = "";
+  const isIdentStart = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+  const isIdentPart = (c) => isIdentStart(c) || (c >= 48 && c <= 57);
+  const regexAllowedAfterKw = new Set(["return", "throw", "case", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else"]);
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+    // Whitespace
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+      out.push(src[i++]);
+      continue;
+    }
+    // Line comment
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
+      i += 2;
+      while (i < n && src.charCodeAt(i) !== 10) i++;
+      continue;
+    }
+    // Block comment (keep only integrity slice markers)
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = src.indexOf("*/", i + 2);
+      const comment = end >= 0 ? src.slice(i, end + 2) : src.slice(i);
+      if (comment === "/*__PS_GUARD_MAIN_START__*/" || comment === "/*__PS_GUARD_MAIN_END__*/") {
+        out.push(comment);
+      }
+      i = end >= 0 ? end + 2 : n;
+      continue;
+    }
+    // Strings (' or ")
+    if (ch === 34 || ch === 39) {
+      const q = ch;
+      const start = i++;
+      while (i < n) {
+        const c = src.charCodeAt(i++);
+        if (c === 92 && i < n) { i++; continue; }
+        if (c === q) break;
+      }
+      out.push(src.slice(start, i));
+      prevSigType = "str";
+      prevSigVal = "";
+      continue;
+    }
+    // Template literal (`...`)
+    if (ch === 96) {
+      const start = i++;
+      let exprDepth = 0;
+      while (i < n) {
+        const c = src.charCodeAt(i++);
+        if (c === 92 && i < n) { i++; continue; }
+        if (exprDepth === 0 && c === 36 && i < n && src.charCodeAt(i) === 123) {
+          i++;
+          exprDepth = 1;
+          continue;
+        }
+        if (exprDepth > 0) {
+          if (c === 123) exprDepth++;
+          else if (c === 125) exprDepth--;
+          continue;
+        }
+        if (c === 96) break;
+      }
+      out.push(src.slice(start, i));
+      prevSigType = "str";
+      prevSigVal = "";
+      continue;
+    }
+    // Regex literal vs division operator
+    if (ch === 47) {
+      const canBeRegex =
+        prevSigType === "punct" ||
+        (prevSigType === "ident" && regexAllowedAfterKw.has(prevSigVal));
+      if (canBeRegex) {
+        const start = i++;
+        let inClass = false;
+        while (i < n) {
+          const c = src.charCodeAt(i++);
+          if (c === 92 && i < n) { i++; continue; }
+          if (c === 91) { inClass = true; continue; }
+          if (c === 93) { inClass = false; continue; }
+          if (c === 47 && !inClass) break;
+          if (c === 10) break;
+        }
+        while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+        out.push(src.slice(start, i));
+        prevSigType = "close";
+        prevSigVal = "";
+        continue;
+      }
+    }
+    // Identifier
+    if (isIdentStart(ch)) {
+      const start = i++;
+      while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+      const ident = src.slice(start, i);
+      const isPropAccess = prevSigVal === ".";
+      let nextNonWs = i;
+      while (nextNonWs < n && (src.charCodeAt(nextNonWs) === 32 || src.charCodeAt(nextNonWs) === 9)) nextNonWs++;
+      const isObjKey = src.charCodeAt(nextNonWs) === 58 && prevSigVal !== "?";
+      if (!isPropAccess && !isObjKey && renameMap.has(ident)) {
+        out.push(renameMap.get(ident));
+      } else {
+        out.push(ident);
+      }
+      prevSigType = "ident";
+      prevSigVal = ident;
+      continue;
+    }
+    // Number
+    if (ch >= 48 && ch <= 57) {
+      const start = i++;
+      while (i < n && (isIdentPart(src.charCodeAt(i)) || src.charCodeAt(i) === 46)) i++;
+      out.push(src.slice(start, i));
+      prevSigType = "num";
+      prevSigVal = "";
+      continue;
+    }
+    // Punctuation
+    const p = src[i++];
+    out.push(p);
+    if (p === ")" || p === "]") {
+      prevSigType = "close";
+      prevSigVal = p;
+    } else {
+      prevSigType = "punct";
+      prevSigVal = p;
+    }
+  }
+  return out.join("");
+}
+
 function buildBrowserGuardScript({
   basePath = "/__proxysnare",
   mode = "strict",
@@ -80,6 +256,12 @@ function buildBrowserGuardScript({
   collectConsoleEvalTelemetry = (blockConsoleEval || !allowDevTools),
   requireGuardIntegrity = true,
   failClosedOnTamper = true,
+  stealthMode = false,
+  disableBootEndpoint = false,
+  powPrefix = "PS_POW_V2",
+  hkdfPrefix = "PS_ECDH_V2",
+  signPrefix = "PS2",
+  mangleSeed = "",
   embeddedVeilBreakScript = "",
 } = {}) {
   const normBase = String(basePath || "/__proxysnare").replace(/\/+$/, "") || "/__proxysnare";
@@ -123,13 +305,22 @@ function buildBrowserGuardScript({
   const reqGiJson = escapeInlineJson(Boolean(requireGuardIntegrity));
   const failClosedTamperJson = escapeInlineJson(Boolean(failClosedOnTamper));
   const isMonitorJson = escapeInlineJson(normMode === "monitor");
+  const isStealthMode = Boolean(stealthMode);
+  const stealthJson = escapeInlineJson(isStealthMode);
+  const disableBootJson = escapeInlineJson(Boolean(disableBootEndpoint));
+  const powPfxStr = String(powPrefix || "PS_POW_V2");
+  const hkdfPfxStr = String(hkdfPrefix || "PS_ECDH_V2");
+  const signPfxStr = String(signPrefix || "PS2");
+  const powEnc = isStealthMode ? encodeXorAscii(powPfxStr, `pow|${mangleSeed}`) : null;
+  const hkdfEnc = isStealthMode ? encodeXorAscii(hkdfPfxStr, `hkdf|${mangleSeed}`) : null;
+  const signEnc = isStealthMode ? encodeXorAscii(signPfxStr, `sign|${mangleSeed}`) : null;
   const hasEmbeddedVb = typeof embeddedVeilBreakScript === "string" && embeddedVeilBreakScript.trim().length > 0;
   const embeddedVbJson = escapeInlineJson(hasEmbeddedVb);
   const embeddedVbBlock = hasEmbeddedVb
     ? `\n    // Private lexical closure embedding VeilBreak SDK (unreachable from window / Symbol.for / MutationObserver)\n    ${embeddedVeilBreakScript.trim()}\n`
     : "";
 
-  return compactGeneratedJs(`(() => {
+  const generated = compactGeneratedJs(`(() => {
   "use strict";
   const INITIAL_BOOT_INLINE = ${bootJson};
   /*__PS_GUARD_MAIN_START__*/function __psGuardMain(INITIAL_BOOT_ARG) {
@@ -632,6 +823,12 @@ function buildBrowserGuardScript({
     const FAIL_CLOSED_ON_TAMPER = ${failClosedTamperJson};
     const IS_MONITOR_MODE = ${isMonitorJson};
     const EMBEDDED_VB = ${embeddedVbJson};
+    const STEALTH_MODE = ${stealthJson};
+    const DISABLE_BOOT_ENDPOINT = ${disableBootJson};${isStealthMode ? `
+    const _dx = (a, b) => { let s = ""; for (let i = 0; i < a.length; i++) s += _String.fromCharCode((a[i] ^ b[i]) & 255); return s; };` : ""}
+    const _POW_PFX = ${powEnc ? `_dx(${escapeInlineJson(powEnc.a)},${escapeInlineJson(powEnc.b)})` : escapeInlineJson(powPfxStr)};
+    const _HKDF_PFX = ${hkdfEnc ? `_dx(${escapeInlineJson(hkdfEnc.a)},${escapeInlineJson(hkdfEnc.b)})` : escapeInlineJson(hkdfPfxStr)};
+    const _SIGN_PFX = ${signEnc ? `_dx(${escapeInlineJson(signEnc.a)},${escapeInlineJson(signEnc.b)})` : escapeInlineJson(signPfxStr)};
 
     // Fail-closed pre-existing global check: NEVER bail out early via forgeable Function.prototype.toString() comparisons!
     // If a preload script pre-defined window.ProxySnare, mark _initTampered = true AND still wrap fetch/XHR + run embedded VeilBreak.
@@ -780,6 +977,7 @@ function buildBrowserGuardScript({
     let cdpEverDetected = false;
     let lastFullScanTs = -1;
     const __PS_SHA256_HEX__ = (s) => sha256HexSync(s);
+    const __PS_SHA256_BYTES_HEX__ = (u8) => wordsToHex(sha256WordsFromBytes(u8, u8.length));
     const __VB_PRIVATE_REGISTER__ = (api) => {
       if (!_privateVbApi && api && typeof api === "object") {
         const rec = _objCreate(null);
@@ -1018,6 +1216,11 @@ function buildBrowserGuardScript({
     function parseBootAttr(el) {
       try {
         const raw = _readAttr(el, "data-ps-boot");
+        if (STEALTH_MODE && el && typeof el.removeAttribute === "function") {
+          try { el.removeAttribute("data-ps-boot"); } catch {}
+          try { el.removeAttribute("data-require-vb"); } catch {}
+          try { el.removeAttribute("data-unified-bundle"); } catch {}
+        }
         if (!raw) return null;
         const bytes = fromBase64(raw);
         let text = "";
@@ -2993,7 +3196,7 @@ function buildBrowserGuardScript({
         if (_setTimeout) { try { _ra(_setTimeout, window, [res, 0]); return; } catch {} }
         setTimeout(res, 0);
       });
-      const prefix = "PS_POW_V2|" + challenge + "|";
+      const prefix = _POW_PFX + "|" + challenge + "|";
       const prefixBytes = _encodeUtf8(prefix);
       const useScratch = difficulty <= 32 && prefixBytes.length <= 96;
       let batchStart = monoNow();
@@ -3503,6 +3706,9 @@ function buildBrowserGuardScript({
           return { ok: false, frame: null, host: null, win: null, fToStr: null, fExec: null, createElFn, appendFn, cwGet: null, cleanup };
         }
         frame = _ra(createElFn, document, ["iframe"]);
+        if (_elSetAttr && isNativeNamed(_elSetAttr, "setAttribute")) {
+          _ra(_elSetAttr, frame, ["sandbox", "allow-same-origin"]);
+        }
         if (_elAttachShadow) {
           host = _ra(createElFn, document, ["div"]);
           const sd = _objCreate(null);
@@ -4857,6 +5063,10 @@ function buildBrowserGuardScript({
       out.wr = raw.wr;
       out.wk = raw.wk;
       out.ms = raw.ms;
+      if (raw.wc !== undefined) out.wc = raw.wc;
+      if (raw.wa !== undefined) out.wa = raw.wa;
+      if (raw.wg !== undefined) out.wg = raw.wg;
+      if (raw.wd !== undefined) out.wd = raw.wd;
       out.d = raw.d;
       return out;
     }
@@ -5120,6 +5330,7 @@ function buildBrowserGuardScript({
         return out;
       }
       pendingBoot = null;
+      if (DISABLE_BOOT_ENDPOINT) throw new _Error(STEALTH_MODE ? "E_INIT" : "PROXYSNARE_BOOT_DISABLED");
       if (!origFetch) throw new _Error("PROXYSNARE_FETCH_UNAVAILABLE");
       const bootInit = _objCreate(null);
       bootInit.method = "GET";
@@ -5233,7 +5444,7 @@ function buildBrowserGuardScript({
             );
             const t0 = _dateNow();
             const hsPayload = _objCreate(null);
-            hsPayload.protocol = "PS_ECDH_V2";
+            hsPayload.protocol = ${isStealthMode ? '_dx([112, 83, 95, 69, 67, 68, 72, 95, 86, 50], [32, 0, 0, 0, 0, 0, 0, 0, 0, 0])' : '"PS_ECDH_V2"'};
             hsPayload.clientPubB64 = clientPubB64;
             hsPayload.bootToken = activeBoot.bootToken;
             hsPayload.powNonce = powNonce;
@@ -5280,7 +5491,7 @@ function buildBrowserGuardScript({
             }
           }
           const finalHsStatus = readRespStatus(resp);
-          if (!(finalHsStatus >= 200 && finalHsStatus < 300)) throw new _Error("PROXYSNARE_HANDSHAKE_FAILED_" + finalHsStatus);
+          if (!(finalHsStatus >= 200 && finalHsStatus < 300)) throw new _Error((STEALTH_MODE ? "E_SH_" : "PROXYSNARE_HANDSHAKE_FAILED_") + finalHsStatus);
           if (FAIL_CLOSED_ON_TAMPER && (guardHash === "TAMPERED_SUBTLE" || guardHash === "TAMPERED_GUARD")) {
             throw new _Error("PROXYSNARE_GUARD_TAMPERED");
           }
@@ -5332,7 +5543,7 @@ function buildBrowserGuardScript({
             }
           }
 
-          const infoBytes = _encodeUtf8("PS_ECDH_V2|" + data.sessionId + "|" + clientPubB64 + "|" + data.serverPubB64 + "|" + hsBind);
+          const infoBytes = _encodeUtf8(_HKDF_PFX + "|" + data.sessionId + "|" + clientPubB64 + "|" + data.serverPubB64 + "|" + hsBind);
           const saltBytes = fromBase64(data.saltB64);
           const serverPubBytes = fromBase64(data.serverPubB64);
           const keyBox = await new _p6((resolveKey, rejectKey) => {
@@ -5450,7 +5661,7 @@ function buildBrowserGuardScript({
       const upperMethod = _ra(_pz, _String(method || "GET"), []);
       const ctx = buildRuntimeContextHeader(consoleEvalFlag, gestureAgeAtCall, upperMethod, interactionSnap, callMonoAtCall);
       const canonical =
-        "PS2|" + upperMethod + "|" + pathWithQuery + "|" + bodyHash + "|" +
+        _SIGN_PFX + "|" + upperMethod + "|" + pathWithQuery + "|" + bodyHash + "|" +
         mySeq + "|" + ts + "|" + nonce + "|" + canary + "|" + ctx;
       const sigBuf = (await raceSignal(_p5(_ra(_pp.sign, _subtle, ["HMAC", st.cryptoKey, _encodeUtf8(canonical)])), signal)).v;
       if (signal && signal.aborted) throw mkAbortErr(signal);
@@ -6320,20 +6531,23 @@ function buildBrowserGuardScript({
       XMLHttpRequest.prototype.send = proxySnareXhrSend;
     }
 
-    const psApi = _objFreeze({
-      // Never expose internal session state, HMAC CryptoKey, sessionId, or rotating canary!
-      ready: () => enqueueProtected(() => _reflectApply(_nativePromiseThen, ensureSession(false), [() => true])),
-      detectCdpActive: () => detectCdpActive(true),
-      guardHash: () => computeRuntimeGuardHash(true),
-      version: VERSION,
-    });
-    try {
-      _defData(window, "ProxySnare", psApi, false, false, true);
-    } catch {}
+    if (!STEALTH_MODE) {
+      const psApi = _objFreeze({
+        // Never expose internal session state, HMAC CryptoKey, sessionId, or rotating canary!
+        ready: () => enqueueProtected(() => _reflectApply(_nativePromiseThen, ensureSession(false), [() => true])),
+        detectCdpActive: () => detectCdpActive(true),
+        guardHash: () => computeRuntimeGuardHash(true),
+        version: VERSION,
+      });
+      try {
+        _defData(window, "ProxySnare", psApi, false, false, true);
+      } catch {}
+    }
   }/*__PS_GUARD_MAIN_END__*/
   __psGuardMain(INITIAL_BOOT_INLINE);
 })();
 `);
+  return isStealthMode ? mangleStealthGuard(generated, mangleSeed) : generated;
 }
 
 module.exports = { buildBrowserGuardScript, computeGuardIntegrity, escapeInlineJson };

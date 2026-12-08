@@ -15,6 +15,12 @@ export interface BuildBrowserGuardOptions {
   collectConsoleEvalTelemetry?: boolean;
   requireGuardIntegrity?: boolean;
   failClosedOnTamper?: boolean;
+  stealthMode?: boolean;
+  disableBootEndpoint?: boolean;
+  powPrefix?: string;
+  hkdfPrefix?: string;
+  signPrefix?: string;
+  mangleSeed?: string;
   embeddedVeilBreakScript?: string;
 }
 

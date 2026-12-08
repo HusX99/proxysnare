@@ -958,6 +958,16 @@ function createProxySnareEngine(options = {}) {
   const blockCdpActive = preset.blockCdpActive;
   const allowDevTools = preset.allowDevTools;
   const blockAutomationOnAllRoutes = Boolean(options.blockAutomationOnAllRoutes);
+  const stealthMode = Boolean(options.stealthMode);
+  const violationQuarantine = Boolean(options.violationQuarantine);
+  const quarantineTtlMs = positiveFinite(options.quarantineTtlMs, 15 * 60_000, "quarantineTtlMs");
+  const quarantineWindowMs = positiveFinite(options.quarantineWindowMs, 10 * 60_000, "quarantineWindowMs");
+  const quarantineIpHardThreshold = nonNegativeInt(options.quarantineIpHardThreshold, 5, "quarantineIpHardThreshold", 100);
+  const powPrefix = stealthMode ? hmacSha256Hex(secret, "PS_TAG_POW_V1").slice(0, 16) : "PS_POW_V2";
+  const hkdfPrefix = stealthMode ? hmacSha256Hex(secret, "PS_TAG_HKDF_V1").slice(0, 16) : "PS_ECDH_V2";
+  const signPrefix = stealthMode ? hmacSha256Hex(secret, "PS_TAG_SIGN_V1").slice(0, 16) : "PS2";
+  const attestSeed = stealthMode ? hmacSha256Hex(secret, "PS_TAG_VB_ATTEST_V1") : "";
+  const mangleSeed = stealthMode ? hmacSha256Hex(secret, "PS_TAG_MANGLE_V1").slice(0, 16) : "";
   const requireUserGestureOnMutate = preset.requireUserGestureOnMutate;
   const gestureExemptPaths = Array.isArray(options.gestureExemptPaths) && options.gestureExemptPaths.length > 0
     ? compileProtectedRules(normalizeProtectedPaths(options.gestureExemptPaths))
@@ -1069,6 +1079,78 @@ function createProxySnareEngine(options = {}) {
     return checkSlidingRate(htmlBootRates, ip, maxHandshakesPerMin, now);
   }
 
+  // Bounded (ip, uaHash) and IP-wide handshake violation strike & quarantine store
+  const uaStrikes = new Map();
+  const uaQuarantine = new Map();
+  const ipHardStrikes = new Map();
+  const ipQuarantine = new Map();
+  const MAX_QUARANTINE_ENTRIES = 20_000;
+
+  function pruneMapByExp(map, now, cap = MAX_QUARANTINE_ENTRIES) {
+    if (map.size < cap) return;
+    for (const [k, v] of map) {
+      const exp = typeof v === "number" ? v : (v && typeof v.exp === "number" ? v.exp : 0);
+      if (exp <= now) map.delete(k);
+      else break;
+    }
+    if (map.size >= cap) {
+      const drop = map.size - Math.floor(cap * 0.85);
+      let n = 0;
+      for (const k of map.keys()) {
+        map.delete(k);
+        if (++n >= drop) break;
+      }
+    }
+  }
+
+  function isQuarantined({ ip = "127.0.0.1", userAgent = "" } = {}, now = Date.now()) {
+    if (!violationQuarantine) return false;
+    const normIp = normalizeIp(ip);
+    const ipExp = ipQuarantine.get(normIp);
+    if (ipExp && ipExp > now) return true;
+    if (ipExp) ipQuarantine.delete(normIp);
+    const uaKey = `${normIp}|${sha256Hex(userAgent || "").slice(0, 24)}`;
+    const uaExp = uaQuarantine.get(uaKey);
+    if (uaExp && uaExp > now) return true;
+    if (uaExp) uaQuarantine.delete(uaKey);
+    return false;
+  }
+
+  function recordHandshakeViolation({ ip = "127.0.0.1", userAgent = "", hard = false } = {}, now = Date.now()) {
+    if (!violationQuarantine) return { quarantined: false };
+    const normIp = normalizeIp(ip);
+    const uaKey = `${normIp}|${sha256Hex(userAgent || "").slice(0, 24)}`;
+    pruneMapByExp(uaStrikes, now);
+    pruneMapByExp(uaQuarantine, now);
+    pruneMapByExp(ipHardStrikes, now);
+    pruneMapByExp(ipQuarantine, now);
+
+    const prevUa = uaStrikes.get(uaKey);
+    const uaCount = (prevUa && prevUa.exp > now ? prevUa.count : 0) + (hard ? 2 : 1);
+    uaStrikes.delete(uaKey);
+    uaStrikes.set(uaKey, { count: uaCount, exp: now + quarantineWindowMs });
+
+    let quarantined = false;
+    if (uaCount >= 2) {
+      uaQuarantine.delete(uaKey);
+      uaQuarantine.set(uaKey, now + quarantineTtlMs);
+      quarantined = true;
+    }
+
+    if (hard && quarantineIpHardThreshold > 0) {
+      const prevIp = ipHardStrikes.get(normIp);
+      const ipCount = (prevIp && prevIp.exp > now ? prevIp.count : 0) + 1;
+      ipHardStrikes.delete(normIp);
+      ipHardStrikes.set(normIp, { count: ipCount, exp: now + quarantineWindowMs });
+      if (ipCount >= quarantineIpHardThreshold) {
+        ipQuarantine.delete(normIp);
+        ipQuarantine.set(normIp, now + quarantineTtlMs);
+        quarantined = true;
+      }
+    }
+    return { quarantined, uaCount };
+  }
+
   function mintCanary() {
     return crypto.randomBytes(12).toString("hex");
   }
@@ -1173,7 +1255,7 @@ function createProxySnareEngine(options = {}) {
     if (!safeEqualHex(rec.uaHash, sha256Hex(userAgent || ""))) {
       return { ok: false, error: "BOOT_TOKEN_UA_MISMATCH" };
     }
-    if (!verifyPowSolution("PS_POW_V2", rec.challenge, powNonce || "", rec.difficulty)) {
+    if (!verifyPowSolution(powPrefix, rec.challenge, powNonce || "", rec.difficulty)) {
       return { ok: false, error: "HANDSHAKE_POW_INVALID" };
     }
     return { ok: true, tokenId: tokenId.toLowerCase(), challenge: rec.challenge, difficulty: rec.difficulty };
@@ -1350,7 +1432,7 @@ function createProxySnareEngine(options = {}) {
       const serverPubB64 = serverPubBuf.toString("base64");
       const salt = crypto.randomBytes(16);
       const saltB64 = salt.toString("base64");
-      const info = Buffer.from(`PS_ECDH_V2|${sessionId}|${canonicalClientB64}|${serverPubB64}${bindSuffix}`, "utf8");
+      const info = Buffer.from(`${hkdfPrefix}|${sessionId}|${canonicalClientB64}|${serverPubB64}${bindSuffix}`, "utf8");
       keyBuf = Buffer.from(crypto.hkdfSync("sha256", sharedSecret, salt, info, 32));
       sharedSecret.fill(0);
       ecdhMeta = { serverPubB64, saltB64 };
@@ -1424,7 +1506,7 @@ function createProxySnareEngine(options = {}) {
     const bodyHash = sha256Hex(Buffer.isBuffer(body) ? body : Buffer.from(String(body || ""), "utf8"));
     const safeCtx = typeof ctx === "string" ? ctx.trim() : "";
     const canonical = safeCtx
-      ? `PS2|${String(method || "GET").toUpperCase()}|${pathWithQuery}|${bodyHash}|${seq}|${ts}|${nonce}|${canary}|${safeCtx}`
+      ? `${signPrefix}|${String(method || "GET").toUpperCase()}|${pathWithQuery}|${bodyHash}|${seq}|${ts}|${nonce}|${canary}|${safeCtx}`
       : `PS1|${String(method || "GET").toUpperCase()}|${pathWithQuery}|${bodyHash}|${seq}|${ts}|${nonce}|${canary}`;
     const keyBuf = Buffer.isBuffer(sessionKeyBuf) ? sessionKeyBuf : Buffer.from(sessionKeyHex, "hex");
     return hmacSha256Hex(keyBuf, canonical);
@@ -2038,6 +2120,13 @@ function createProxySnareEngine(options = {}) {
     blockCdpActive,
     allowDevTools,
     blockAutomationOnAllRoutes,
+    stealthMode,
+    violationQuarantine,
+    powPrefix,
+    hkdfPrefix,
+    signPrefix,
+    attestSeed,
+    mangleSeed,
     requireUserGestureOnMutate,
     requireSignedContext,
     requireGuardIntegrity,
@@ -2066,6 +2155,8 @@ function createProxySnareEngine(options = {}) {
     allowHandshake,
     allowBoot,
     allowHtmlBoot,
+    isQuarantined,
+    recordHandshakeViolation,
     issueBootChallenge,
     consumeBootChallenge,
     issueSession,

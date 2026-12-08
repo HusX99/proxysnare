@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { normalizePathname } = require("./detector.js");
 const { createProxySnareMiddleware, createProxySnareServer, injectGuardIntoHtml, stripScriptBySrc, escapeHtmlAttr } = require("./middleware.js");
 
@@ -38,6 +39,20 @@ function initUnifiedParts(options = {}) {
       ? !Boolean(options.blockCdpActive)
       : (options.allowDevTools !== undefined ? Boolean(options.allowDevTools) : undefined);
   const enableTickets = Boolean(options.enableVeilBreakTickets);
+  const stealthMode = Boolean(options.stealthMode);
+  const rawUnifiedSecret =
+    options.secret !== undefined && options.secret !== null
+      ? options.secret
+      : (typeof process !== "undefined" && process.env && process.env.PROXYSNARE_SECRET ? process.env.PROXYSNARE_SECRET : null);
+  const attestSecret =
+    options.attestSecret !== undefined
+      ? options.attestSecret
+      : (stealthMode
+          ? crypto
+              .createHmac("sha256", rawUnifiedSecret || crypto.randomBytes(32))
+              .update(`VB_UNIFIED_ATTEST_V4|${psBasePath}|${vbBasePath}`)
+              .digest("hex")
+          : "");
   const vbMiddleware = vb.createVeilBreakMiddleware({
     ...(options.veilbreakOptions || {}),
     mode,
@@ -55,6 +70,8 @@ function initUnifiedParts(options = {}) {
     ...(options.autoBlockPage !== undefined ? { autoBlockPage: options.autoBlockPage } : {}),
     ...(options.sri !== undefined ? { sri: options.sri } : {}),
     unified: true,
+    stealthMode,
+    attestSecret,
     includeTicketPow: enableTickets,
     _lazyGateScript: !enableTickets,
     ...(options.userGestureWindowMs !== undefined ? { userGestureWindowMs: options.userGestureWindowMs } : {}),
@@ -105,6 +122,8 @@ function initUnifiedParts(options = {}) {
               sri: vbMiddleware.preset.sri,
               unified: true,
               embedded: true,
+              stealthMode,
+              attestSecret,
               _shareBaseRealm: true,
               includeTicketPow: false,
               ...(options.userGestureWindowMs !== undefined ? { userGestureWindowMs: options.userGestureWindowMs } : {}),

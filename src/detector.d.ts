@@ -77,6 +77,11 @@ export interface ProxySnareEngineOptions {
   blockCdpActive?: boolean;
   allowDevTools?: boolean;
   blockAutomationOnAllRoutes?: boolean;
+  stealthMode?: boolean;
+  violationQuarantine?: boolean;
+  quarantineTtlMs?: number;
+  quarantineWindowMs?: number;
+  quarantineIpHardThreshold?: number;
   requireUserGestureOnMutate?: boolean;
   gestureExemptPaths?: Array<string | RegExp>;
   gestureProtectedPaths?: Array<string | RegExp>;
@@ -129,6 +134,13 @@ export interface ProxySnareEngine {
   blockCdpActive: boolean;
   allowDevTools: boolean;
   blockAutomationOnAllRoutes: boolean;
+  stealthMode: boolean;
+  violationQuarantine: boolean;
+  powPrefix: string;
+  hkdfPrefix: string;
+  signPrefix: string;
+  attestSeed: string;
+  mangleSeed: string;
   requireUserGestureOnMutate: boolean;
   requireSignedContext: boolean;
   requireGuardIntegrity: boolean;
@@ -149,6 +161,8 @@ export interface ProxySnareEngine {
   allowHandshake(ip: string, now?: number): boolean;
   allowBoot(ip: string, now?: number): boolean;
   allowHtmlBoot(ip: string, now?: number): boolean;
+  isQuarantined(opts?: { ip?: string; userAgent?: string }, now?: number): boolean;
+  recordHandshakeViolation(opts?: { ip?: string; userAgent?: string; hard?: boolean }, now?: number): { quarantined: boolean; uaCount?: number };
   issueBootChallenge(opts?: { ip?: string; userAgent?: string }): ProxySnareBootChallenge | null;
   consumeBootChallenge(opts?: {
     bootToken?: string;

@@ -184,6 +184,9 @@ export interface ProxySnareMiddlewareBaseOptions extends ProxySnareEngineOptions
   bodyReadTimeoutMs?: number;
   parseReqBody?: boolean;
   requireVeilBreak?: boolean;
+  disableBootEndpoint?: boolean;
+  disallowIframeBoot?: boolean;
+  enforceScriptFetchDest?: boolean;
   collectConsoleEvalTelemetry?: boolean;
   embeddedVeilBreakScript?: string;
   /**
