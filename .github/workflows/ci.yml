@@ -34,12 +34,17 @@ jobs:
           CAND_REF: ${{ github.head_ref || github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
-            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ] || printf '%s\n' "$CAND_REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            VB_TAGS="$(git ls-remote --tags --refs --sort=v:refname "https://github.com/${REPO_OWNER}/veilbreak.git" 'refs/tags/v*')"
+            LATEST_VB_TAG="$(printf '%s\n' "$VB_TAGS" | awk '{print $2}' | grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | tail -n 1 || true)"
+            if [ -n "$LATEST_VB_TAG" ]; then
+              echo "ref=${LATEST_VB_TAG}" >> "$GITHUB_OUTPUT"
+            else
+              echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+            fi
           elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
             echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
-          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
-            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
           else
             echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
           fi
@@ -344,12 +349,17 @@ jobs:
           CAND_REF: ${{ github.head_ref || github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
-            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ] || printf '%s\n' "$CAND_REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            VB_TAGS="$(git ls-remote --tags --refs --sort=v:refname "https://github.com/${REPO_OWNER}/veilbreak.git" 'refs/tags/v*')"
+            LATEST_VB_TAG="$(printf '%s\n' "$VB_TAGS" | awk '{print $2}' | grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | tail -n 1 || true)"
+            if [ -n "$LATEST_VB_TAG" ]; then
+              echo "ref=${LATEST_VB_TAG}" >> "$GITHUB_OUTPUT"
+            else
+              echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+            fi
           elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
             echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
-          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
-            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
           else
             echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
           fi
@@ -405,12 +415,17 @@ jobs:
           CAND_REF: ${{ github.head_ref || github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [ "$REF_TYPE" = "tag" ] && [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
-            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ] || printf '%s\n' "$CAND_REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            VB_TAGS="$(git ls-remote --tags --refs --sort=v:refname "https://github.com/${REPO_OWNER}/veilbreak.git" 'refs/tags/v*')"
+            LATEST_VB_TAG="$(printf '%s\n' "$VB_TAGS" | awk '{print $2}' | grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | tail -n 1 || true)"
+            if [ -n "$LATEST_VB_TAG" ]; then
+              echo "ref=${LATEST_VB_TAG}" >> "$GITHUB_OUTPUT"
+            else
+              echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+            fi
           elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --heads "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/heads/$CAND_REF" >/dev/null 2>&1; then
             echo "ref=refs/heads/${CAND_REF}" >> "$GITHUB_OUTPUT"
-          elif [ -n "$CAND_REF" ] && git ls-remote --exit-code --tags "https://github.com/${REPO_OWNER}/veilbreak.git" "refs/tags/$CAND_REF" >/dev/null 2>&1; then
-            echo "ref=refs/tags/${CAND_REF}" >> "$GITHUB_OUTPUT"
           else
             echo "ref=refs/heads/main" >> "$GITHUB_OUTPUT"
           fi

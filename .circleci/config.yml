@@ -39,8 +39,10 @@ jobs:
           command: |
             VB_URL="https://github.com/HusX99/veilbreak.git"
             CAND="${CIRCLE_BRANCH:-${CIRCLE_TAG:-main}}"
-            if [ -n "${CIRCLE_TAG:-}" ] && git ls-remote --exit-code --tags "$VB_URL" "refs/tags/${CAND}" >/dev/null 2>&1; then
-              VB_BRANCH="$CAND"
+            if [ -n "${CIRCLE_TAG:-}" ]; then
+              VB_TAGS="$(git ls-remote --tags --refs --sort=v:refname "$VB_URL" 'refs/tags/v*')"
+              LATEST_VB_TAG="$(printf '%s\n' "$VB_TAGS" | awk '{print $2}' | sed 's|^refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | tail -n 1 || true)"
+              VB_BRANCH="${LATEST_VB_TAG:-main}"
             elif git ls-remote --exit-code --heads "$VB_URL" "refs/heads/${CAND}" >/dev/null 2>&1; then
               VB_BRANCH="$CAND"
             else

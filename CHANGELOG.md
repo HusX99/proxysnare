@@ -3,6 +3,12 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **MIT License**.
 
+## [2.2.1] - 2026-12-09
+
+### Fixed
+- Resolved sibling `veilbreak` checkout on tag builds via the latest strict `vX.Y.Z` release tag (`git ls-remote --sort=v:refname`) instead of assuming identical cross-repo tag names across independently versioned repositories.
+- Made `test/proxysnare.test.js` deterministic on macOS 15 arm64 by isolating top-level `Promise.resolve().then(...)` VM microtask simulations through a clean `MessageChannel` turn (preventing `node:internal/process/task_queues` frames from leaking onto simulated browser stacks) and switching XHR upload/extension timeout tests to `manualClock: true`.
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
