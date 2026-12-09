@@ -66,7 +66,7 @@ export interface BlindTelemetryVerdict {
   reason: string;
 }
 
-export function parseHardnessOverridesFromEnv(env?: NodeJS.ProcessEnv): HardnessProfile;
+export function parseHardnessOverridesFromEnv(env?: Record<string, string | undefined>): HardnessProfile;
 export function computeExpectedShaderPx(g1: number, g2: number, coordX?: number, coordY?: number, dim?: number): number[];
 export function computeExpectedBezierLen(bz: readonly number[]): number;
 export function createPolymorphicTicketStore(options?: PolymorphicTicketOptions): PolymorphicTicketStore;
