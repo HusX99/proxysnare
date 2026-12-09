@@ -9005,7 +9005,7 @@ test("33. Pass-22 Audit Regressions: unified 1-shot Reflect.apply getter bypass 
     fetchImpl: makeHs22(),
   });
   const vmOneShotBytes = Buffer.byteLength(vmOneShot.src, "utf8");
-  assert.ok(vmOneShotBytes < 322_000, `Compacted unified guard.js MUST stay compact after full Pass-31+ hardening (got ${vmOneShotBytes} UTF-8 bytes)`);
+  assert.ok(vmOneShotBytes < 315_000, `Compacted unified guard.js MUST stay compact after full Pass-31+ hardening (got ${vmOneShotBytes} UTF-8 bytes)`);
   assert.equal(vmOneShot.ctx.ProxySnare.guardHash(), "TAMPERED_GUARD", "1-shot preload Reflect.apply getter MUST fail guardHash()!");
   await assert.rejects(() => vmOneShot.ctx.ProxySnare.ready(), /PROXYSNARE_GUARD_TAMPERED/, "Unified cold boot MUST NOT cache valid guardHash when ProxySnare's _reflectApply was hooked via 1-shot getter!");
 
@@ -32462,7 +32462,7 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
     basePath: "/_s",
     veilbreakBasePath: "/_v",
     protectedPaths: ["/__vibeslayer/lease"],
-    secret: "ps-stealth-test-secret-0123456789abcdef",
+    secret: Buffer.alloc(32, 0x41),
     sri: true,
     enablePlayground: false,
     enableVeilBreakTickets: false,
@@ -32852,8 +32852,10 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
     // Flush & reload in a brand-new limiter instance (simulates server restart!)
     rl1.flush();
     assert.ok(fs.existsSync(banFile));
-    const st = fs.statSync(banFile);
-    assert.equal(st.mode & 0o777, 0o600, "Ban store file MUST be 0600");
+    if (process.platform !== "win32") {
+      const st = fs.statSync(banFile);
+      assert.equal(st.mode & 0o777, 0o600, "Ban store file MUST be 0600");
+    }
 
     const rl2 = createTrialRateLimiter({
       hardness: "hardened",
@@ -33037,7 +33039,7 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(rFort.reason, "KINEMATICS_CDP_SYNTHETIC_POINTER");
 
   // 4) Engine hardness option & CLI help flags check
-  const engHard = createProxySnareEngine({ secret: "test-secret-0123456789abcdef", hardness: "hardened" });
+  const engHard = createProxySnareEngine({ secret: Buffer.alloc(32, 0x42), hardness: "hardened" });
   assert.ok(engHard.rateLimiter);
   assert.equal(engHard.rateLimiter.profile.level, "hardened");
 

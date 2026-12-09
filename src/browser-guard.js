@@ -38,10 +38,27 @@ function extractMarkedSlice(source, startMarker, endMarker) {
 function compactGeneratedJs(src) {
   const lines = String(src || "").split("\n");
   const out = [];
+  let inTpl = false;
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
-    if (!trimmed || trimmed.startsWith("//")) continue;
-    out.push(trimmed);
+    if (!trimmed || (!inTpl && trimmed.startsWith("//"))) continue;
+    const prev = out.length > 0 ? out[out.length - 1] : "";
+    const btMatches = trimmed.match(/`/g);
+    const hasBt = Boolean(btMatches && btMatches.length > 0);
+    if (
+      !inTpl &&
+      !hasBt &&
+      prev &&
+      !prev.includes("`") &&
+      !trimmed.startsWith("/*") &&
+      /[;{]$/.test(prev) &&
+      !/(?:^|[^:])\/\//.test(prev)
+    ) {
+      out[out.length - 1] += trimmed;
+    } else {
+      out.push(trimmed);
+    }
+    if (btMatches && (btMatches.length & 1) === 1) inTpl = !inTpl;
   }
   return out.join("\n");
 }
@@ -5053,17 +5070,17 @@ function buildBrowserGuardScript({
       const subtleErr = checkSubtleIdentityFast();
       if (subtleErr) return subtleErr;
       const fSubtleProto = fWin && fWin.SubtleCrypto ? fWin.SubtleCrypto.prototype : null;
-      const isRealCxxSubtle = _pp.generateKey && !("prototype" in _pp.generateKey);
+      const isRealBrowserRealm = Boolean(fWin && typeof fWin.Document === "function" && isNativeNamed(fWin.Document, "Document", checkToStr, checkExec, fApply));
       for (let i = 0; i < _SUBTLE_METHODS.length; i++) {
         const m = _SUBTLE_METHODS[i];
         if (!isNativeNamed(_pp[m], m, checkToStr, checkExec, fApply)) {
           return "TAMPERED_SUBTLE";
         }
-        if (isRealCxxSubtle && fSubtleProto && typeof fSubtleProto[m] === "function" && (("prototype" in fSubtleProto[m]) || ("prototype" in _pp[m]))) {
+        if (isRealBrowserRealm && fSubtleProto && typeof fSubtleProto[m] === "function" && (("prototype" in fSubtleProto[m]) || ("prototype" in _pp[m]))) {
           return "TAMPERED_SUBTLE";
         }
       }
-      if (isRealCxxSubtle) {
+      if (isRealBrowserRealm) {
         for (let i = 0; i < _EXTRA_SUBTLE_METHODS.length; i++) {
           const m = _EXTRA_SUBTLE_METHODS[i];
           const cap = _ppe[m];
