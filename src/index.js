@@ -46,6 +46,11 @@ const {
 } = require("./rate-limit.js");
 const {
   SOFTWARE_WEBGL_RE,
+  HEADLESS_SW_WEBGL_RE,
+  WINDOWS_BASIC_SW_RE,
+  MOBILE_IAB_RE,
+  SOCIAL_PREVIEW_CRAWLER_RE,
+  isWorkerUaCoherent,
   parseHardnessOverridesFromEnv,
   computeExpectedShaderPx,
   computeExpectedBezierLen,
@@ -87,6 +92,11 @@ module.exports = {
   computeDynamicPowBits,
   createTrialRateLimiter,
   SOFTWARE_WEBGL_RE,
+  HEADLESS_SW_WEBGL_RE,
+  WINDOWS_BASIC_SW_RE,
+  MOBILE_IAB_RE,
+  SOCIAL_PREVIEW_CRAWLER_RE,
+  isWorkerUaCoherent,
   parseHardnessOverridesFromEnv,
   computeExpectedShaderPx,
   computeExpectedBezierLen,

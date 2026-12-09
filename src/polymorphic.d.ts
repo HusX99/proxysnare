@@ -8,6 +8,11 @@ export {
 } from "./rate-limit.js";
 
 export const SOFTWARE_WEBGL_RE: RegExp;
+export const HEADLESS_SW_WEBGL_RE: RegExp;
+export const WINDOWS_BASIC_SW_RE: RegExp;
+export const MOBILE_IAB_RE: RegExp;
+export const SOCIAL_PREVIEW_CRAWLER_RE: RegExp;
+export function isWorkerUaCoherent(httpUa: string, workerUa: string, isMobileIab?: boolean): boolean;
 
 export interface PolymorphicTicketOptions {
   basePath?: string;
@@ -52,7 +57,7 @@ export interface PolymorphicTicket {
 
 export interface PolymorphicTicketStore {
   mint(params: { ip: string; uaHash: string; routeKey?: string; difficulty?: number; now?: number }): PolymorphicTicket;
-  consumeScript(ticketId: string, ctx: { ip: string; uaHash: string; now?: number }): { ok: boolean; reason?: string; ticket?: PolymorphicTicket; scriptBuf?: Buffer | null };
+  consumeScript(ticketId: string, ctx: { ip: string; uaHash: string; allowRebind?: boolean; now?: number }): { ok: boolean; reason?: string; ticket?: PolymorphicTicket; scriptBuf?: Buffer | null };
   consumeHandshake(hsId: string, ctx: { ip: string; uaHash: string; now?: number }): { ok: boolean; reason?: string; ticket?: PolymorphicTicket };
   prune(now?: number): void;
   size(): number;
@@ -90,6 +95,7 @@ export function verifyWebglGpuCoherence(params?: {
   expectedPx?: number[];
   expectedPx2?: number[] | null;
   blockSoftwareWebgl?: boolean;
+  strictWindowsBasicDriver?: boolean;
   requireShaderWitness?: boolean;
   requireGpuTiming?: boolean;
   gpuTimingMaxMs?: number;

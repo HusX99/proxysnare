@@ -10,8 +10,41 @@ const {
 } = require("./rate-limit.js");
 
 const SOFTWARE_WEBGL_RE = /SwiftShader|Subzero|llvmpipe|Mesa OffScreen|Software Rasterizer|Microsoft Basic Render Driver/i;
+const HEADLESS_SW_WEBGL_RE = /SwiftShader|Subzero|llvmpipe|Mesa OffScreen|Software Rasterizer/i;
+const WINDOWS_BASIC_SW_RE = /Microsoft Basic Render Driver/i;
 const HIGH_END_GPU_RE = /\b(?:RTX|GTX\s*(?:10|16)\d{2}|RX\s*[6789]\d{3}|Radeon\s+Pro|Apple\s+M[1-5])\b/i;
 const DESKTOP_HW_GPU_RE = /\b(?:NVIDIA|GeForce|RTX|GTX|Radeon|AMD|Intel|UHD|Iris|Apple\s+M[1-5]|Mesa\s+Intel|Mesa\s+AMD)\b/i;
+const MOBILE_IAB_RE = /(?:FBAN|FBAV|FB_IAB|FBIOS|FB4A|Instagram|LinkedInApp|Twitter|Line\/|MicroMessenger|WeChat|BytedanceWebview|TikTok|Musical_ly|Snapchat|Telegram|WhatsApp|Pinterest|Reddit|GSA\/|CriOS|FxiOS|EdgiOS|DuckDuckGo|SamsungBrowser|\bwv\))/i;
+const SOCIAL_PREVIEW_CRAWLER_RE = /(?:facebookexternalhit|facebot|meta-externalagent|WhatsApp\/|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Snapchat|Pinterestbot|Redditbot|Embedly|SkypeUriPreview|vkShare|Iframely|Applebot)/i;
+
+function classifyUaOsFamily(uaStr) {
+  const s = String(uaStr || "");
+  if (/iPhone|iPad|iPod/i.test(s)) return "ios";
+  if (/Android/i.test(s)) return "android";
+  if (/Windows NT/i.test(s)) return "win";
+  if (/Macintosh|Mac OS X/i.test(s)) return "mac";
+  if (/Linux/i.test(s)) return "linux";
+  return "other";
+}
+
+function isWorkerUaCoherent(httpUa, workerUa, isMobileIab = false) {
+  const w = String(workerUa || "").trim();
+  if (!w) return false;
+  const h = String(httpUa || "").trim();
+  if (!h || h === w) return true;
+  const hOs = classifyUaOsFamily(h);
+  const wOs = classifyUaOsFamily(w);
+  if (hOs !== "other" && wOs !== "other" && hOs !== wOs) return false;
+  if (/Firefox\//i.test(h) !== /Firefox\//i.test(w)) return false;
+  if (/AppleWebKit\//i.test(h) && !/AppleWebKit\//i.test(w)) return false;
+  // iOS WKWebView & Android WebView blob: Workers commonly strip custom app suffixes (Instagram/FBAN/TikTok/etc.)
+  if (isMobileIab || hOs === "ios" || hOs === "android") return true;
+  // Desktop browsers: allow Chrome UA-reduction differences only when major version & OS match
+  const hCh = h.match(/Chrome\/(\d+)\./);
+  const wCh = w.match(/Chrome\/(\d+)\./);
+  if (hCh && wCh && hCh[1] === wCh[1] && hOs === wOs) return true;
+  return false;
+}
 
 function randomIdent(len = 4) {
   const alpha = "abcdefghijklmnopqrstuvwxyz";
@@ -271,7 +304,7 @@ function createPolymorphicTicketStore({
     return rec;
   }
 
-  function consumeScript(ticketId, { ip, uaHash, now = Date.now() }) {
+  function consumeScript(ticketId, { ip, uaHash, allowRebind = false, now = Date.now() }) {
     const rec = byTicket.get(String(ticketId || ""));
     if (!rec) return { ok: false, reason: "UNKNOWN_SCRIPT_TICKET" };
     if (rec.scriptFetched) {
@@ -284,10 +317,17 @@ function createPolymorphicTicketStore({
       byHs.delete(rec.hsId);
       return { ok: false, reason: "SCRIPT_TICKET_EXPIRED" };
     }
-    if (rec.ip !== String(ip || "") || rec.uaHash !== String(uaHash || "")) {
-      byTicket.delete(rec.ticketId);
-      byHs.delete(rec.hsId);
-      return { ok: false, reason: "SCRIPT_TICKET_BINDING_MISMATCH" };
+    const reqIp = String(ip || "");
+    const reqUaHash = String(uaHash || "");
+    if (rec.ip !== reqIp || rec.uaHash !== reqUaHash) {
+      if (allowRebind) {
+        rec.ip = reqIp;
+        rec.uaHash = reqUaHash;
+      } else {
+        byTicket.delete(rec.ticketId);
+        byHs.delete(rec.hsId);
+        return { ok: false, reason: "SCRIPT_TICKET_BINDING_MISMATCH" };
+      }
     }
     rec.scriptFetched = true;
     rec.scriptFetchedAt = now;
@@ -433,6 +473,7 @@ function verifyWebglGpuCoherence({
   expectedPx = [119, 126, 96, 255],
   expectedPx2 = null,
   blockSoftwareWebgl = true,
+  strictWindowsBasicDriver = false,
   requireShaderWitness = true,
   requireGpuTiming = false,
   gpuTimingMaxMs = 52,
@@ -442,11 +483,12 @@ function verifyWebglGpuCoherence({
 } = {}) {
   const renderer = String(wr || "");
   const wRenderer = String(workerWr || "");
+  const swRe = strictWindowsBasicDriver ? SOFTWARE_WEBGL_RE : HEADLESS_SW_WEBGL_RE;
   if (blockSoftwareWebgl) {
-    if (SOFTWARE_WEBGL_RE.test(renderer) || (wRenderer && SOFTWARE_WEBGL_RE.test(wRenderer))) {
+    if (swRe.test(renderer) || (wRenderer && swRe.test(wRenderer))) {
       return { ok: false, reason: "HEADLESS_SOFTWARE_WEBGL" };
     }
-    if (wRenderer && renderer && SOFTWARE_WEBGL_RE.test(wRenderer) !== SOFTWARE_WEBGL_RE.test(renderer)) {
+    if (wRenderer && renderer && swRe.test(wRenderer) !== swRe.test(renderer)) {
       return { ok: false, reason: "WEBGL_WORKER_RENDERER_MISMATCH" };
     }
   }
@@ -483,7 +525,7 @@ function verifyWebglGpuCoherence({
   }
   const effectiveMs = Number.isFinite(wMs) && wMs > 0 ? Math.max(ms, wMs) : ms;
   if (blockSoftwareWebgl && !isMobile && Number.isFinite(effectiveMs)) {
-    if (effectiveMs > 28 && HIGH_END_GPU_RE.test(renderer)) {
+    if (effectiveMs > 140 && HIGH_END_GPU_RE.test(renderer)) {
       return { ok: false, reason: "WEBGL_GPU_TIMING_LIE" };
     }
     if (
@@ -518,6 +560,8 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
 
   const ua = String(ctx.ua || "");
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const isIosWebView = /(?:iPhone|iPad|iPod)/i.test(ua) && !/Version\/[\d.]+.*Safari\//i.test(ua);
+  const isMobileIab = isMobile && (MOBILE_IAB_RE.test(ua) || isIosWebView);
   const isFirefox = /Firefox\//.test(ua);
   const isChromium = /(?:Chrome|Chromium|Edg)\//.test(ua) && !isFirefox;
 
@@ -533,7 +577,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const mTotal = Number(m.mt);
   const dTotal = Number(m.dt);
   const wMaxGap = Number(w.wm);
-  const mobilePad = isMobile ? 600 : 0;
+  const mobilePad = isMobile ? 1800 : 0;
   if (!Number.isFinite(wTotal) || !Number.isFinite(mTotal) || wTotal < 1 || mTotal < 0) {
     return { ok: false, score: 20, flags: 1, hard: true, reason: "TIMING_INVALID" };
   }
@@ -546,7 +590,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
       reason: `DEBUGGER_BURST_TOO_SLOW(wt=${Math.round(wTotal)},max=${profile.maxAuditBurstMs + mobilePad})`,
     };
   }
-  if (Math.abs(wTotal - mTotal) > profile.maxWorkerDriftMs + (isMobile ? 250 : 0)) {
+  if (Math.abs(wTotal - mTotal) > profile.maxWorkerDriftMs + (isMobile ? 450 : 0)) {
     return {
       ok: false,
       score: 20,
@@ -580,7 +624,8 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     return { ok: false, score: 12, flags: 1024, hard: true, reason: "NATIVE_TOSTRING_TAMPER" };
   }
   const ifr = Array.isArray(m.if) ? m.if : [];
-  if (ifr[0] !== 1 || ifr[1] !== 1 || ifr[3] !== 0) {
+  const netHookBad = ifr.length >= 7 && ifr[6] !== 0 && !isMobileIab;
+  if (ifr[0] !== 1 || ifr[1] !== 1 || ifr[3] !== 0 || netHookBad) {
     return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
   }
   if (ifr[2] === 1 || m.wd === 1 || w.wd === 1) {
@@ -593,10 +638,10 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     return { ok: false, score: 12, flags: 256, hard: true, reason: "AUTOMATION_GLOBAL_PRESENT" };
   }
   const cp = Array.isArray(m.cp) ? m.cp : [];
-  if (cp[0] === 1 || cp[1] === 1 || w.cdp === 1) {
+  if (cp[0] === 1 || (!isMobileIab && cp[1] === 1) || w.cdp === 1) {
     return { ok: false, score: 14, flags: 128, hard: true, reason: `CDP_ACTIVE(m=${cp[0]},t=${cp[1]},w=${w.cdp})` };
   }
-  if (!w.ua || w.sd !== 1 || (ua && w.ua !== ua)) {
+  if (!w.ua || w.sd !== 1 || !isWorkerUaCoherent(ua, w.ua, isMobileIab)) {
     return { ok: false, score: 14, flags: 2048, hard: true, reason: "WORKER_INTEGRITY_FAILED" };
   }
   const pl = String(m.pl || "");
@@ -727,6 +772,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     expectedPx: ticket.expectedGlPx,
     expectedPx2: ticket.expectedGlPx2,
     blockSoftwareWebgl: profile.blockSoftwareWebgl,
+    strictWindowsBasicDriver: profile.level === "fortress",
     requireShaderWitness: true,
     requireGpuTiming: profile.requireGpuTiming,
     gpuTimingMaxMs: profile.gpuTimingMaxMs,
@@ -766,6 +812,11 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
 
 module.exports = {
   SOFTWARE_WEBGL_RE,
+  HEADLESS_SW_WEBGL_RE,
+  WINDOWS_BASIC_SW_RE,
+  MOBILE_IAB_RE,
+  SOCIAL_PREVIEW_CRAWLER_RE,
+  isWorkerUaCoherent,
   HARDNESS_PROFILES,
   VALID_HARDNESS_LEVELS,
   normalizeHardnessLevel,

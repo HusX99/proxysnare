@@ -33004,16 +33004,24 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(rSwWorker.hard, true);
   assert.ok(rSwWorker.reason.startsWith("HEADLESS_SOFTWARE_WEBGL"));
 
-  // Attack D: SwiftShader disguised in BOTH wr & w.wr, caught by CPU contention physics (glMs=71ms, cpuRatio=0.78 < 0.86)
+  // Attack D: SwiftShader disguised in BOTH wr & w.wr, caught by CPU contention physics (glMs=145ms, cpuRatio=0.78 < 0.86)
   const atkSwContention = makeCleanRaw();
-  atkSwContention.m.gl[4] = 71;
-  atkSwContention.w.wg = 72;
+  atkSwContention.m.gl[4] = 145;
+  atkSwContention.w.wg = 148;
   atkSwContention.w.wp = 8200;
   atkSwContention.w.wl = 6400; // ratio 0.78
   const rCont = evaluateBlindTelemetry(atkSwContention, ticket, { ua: CHROME_UA }, profHard);
   assert.equal(rCont.ok, false);
   assert.equal(rCont.hard, true);
   assert.ok(rCont.reason.startsWith("WEBGL_SW_CPU_CONTENTION"));
+
+  // Real cold-clock NVIDIA desktop GPU (48.5ms) MUST NOT false-positive!
+  const realNv = makeCleanRaw();
+  realNv.m.gl[2] = "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.5)";
+  realNv.w.wr = realNv.m.gl[2];
+  realNv.m.gl[4] = 48.5; realNv.w.wg = 49.4;
+  realNv.w.wp = 8200; realNv.w.wl = 7900;
+  assert.equal(evaluateBlindTelemetry(realNv, ticket, { ua: CHROME_UA }, profHard).ok, true, "Real NVIDIA desktop GPU at 48.5ms MUST pass 0-FP!");
 
   // Attack E: Main-thread edits glMs from 72ms down to 8ms while Worker recorded wg=260ms
   const atkGlTamper = makeCleanRaw();
@@ -33037,6 +33045,51 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   const rFort = evaluateBlindTelemetry(atkCdpMouse, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
   assert.equal(rFort.ok, false);
   assert.equal(rFort.reason, "KINEMATICS_CDP_SYNTHETIC_POINTER");
+
+  // Social Media In-App Browser (iOS Instagram WKWebView + Android FB IAB) zero-FP + anti-spoof checks
+  const igIosUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B83 Instagram 358.0.0.21.90 (iPhone15,2; iOS 18_1)";
+  const igRaw = makeCleanRaw();
+  igRaw.w.ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B83"; // WKWebView blob worker omits Instagram suffix!
+  igRaw.w.pl = "iPhone"; igRaw.w.wr = ""; igRaw.w.wt = 1150; igRaw.m.mt = 1120; igRaw.m.dt = 1130;
+  igRaw.m.pl = "iPhone"; igRaw.m.gm = [390, 844, 390, 844, 390, 844, 3, 1, 5, 0];
+  igRaw.m.if = [1, 1, 0, 0, 0, 0, 1]; // Meta iab.js hooks window.fetch/Response, core crypto clean!
+  igRaw.m.cp = [0, 1]; // Native WKWebView bridge wraps console.debug (hit=0)
+  igRaw.m.gl[2] = "Apple GPU"; igRaw.m.gl[4] = 85; igRaw.w.wg = 88;
+  igRaw.k = { k: "t", tr: 1, tc: 1 };
+  const igOk = evaluateBlindTelemetry(igRaw, ticket, { ua: igIosUa }, profHard);
+  assert.equal(igOk.ok, true, `iOS Instagram In-App Browser MUST pass 0-FP: ${igOk.reason}`);
+
+  // Spoofing Instagram iOS UA from Linux attacker MUST STILL be blocked!
+  const spoofIg = JSON.parse(JSON.stringify(igRaw));
+  spoofIg.w.ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const spoofIgRes = evaluateBlindTelemetry(spoofIg, ticket, { ua: igIosUa }, profHard);
+  assert.equal(spoofIgRes.ok, false);
+  assert.equal(spoofIgRes.reason, "WORKER_INTEGRITY_FAILED");
+
+  // Core SubtleCrypto/WASM hook inside IAB MUST STILL be blocked!
+  const hookCryptoIg = JSON.parse(JSON.stringify(igRaw));
+  hookCryptoIg.m.if = [1, 1, 0, 1, 0, 0, 0];
+  assert.equal(evaluateBlindTelemetry(hookCryptoIg, ticket, { ua: igIosUa }, profHard).reason, "IFRAME_REALM_HOOK");
+
+  // Windows Microsoft Basic Render Driver: allowed for real Windows users in hardened, blocked in fortress
+  const winBasicUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const winBasic = makeCleanRaw();
+  winBasic.w.ua = winBasicUa; winBasic.w.pl = "Win32"; winBasic.m.pl = "Win32";
+  winBasic.m.gl[2] = "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)";
+  winBasic.w.wr = winBasic.m.gl[2];
+  winBasic.m.gl[4] = 140; winBasic.w.wg = 142; winBasic.w.wl = 2000;
+  assert.equal(evaluateBlindTelemetry(winBasic, ticket, { ua: winBasicUa }, profHard).ok, true, "Windows Basic Render Driver should not FP in hardened");
+  assert.equal(evaluateBlindTelemetry(winBasic, ticket, { ua: winBasicUa }, resolveHardnessProfile("fortress")).ok, false, "fortress still blocks Microsoft Basic Render Driver");
+
+  // Ticket allowRebind for Meta prefetch IPv6 rotation / WKWebView UA drift stays strictly single-use
+  const rebindStore = createPolymorphicTicketStore({ basePath: "/_s" });
+  const tMeta = rebindStore.mint({ ip: "2a03:2880:f800:37::", uaHash: "meta-prefetch-ua", routeKey: "/" });
+  tMeta.scriptBuf = Buffer.from("console.log(1);");
+  const cRebind = rebindStore.consumeScript(tMeta.ticketId, { ip: "205.147.17.29", uaHash: "ios-ig-ua", allowRebind: true });
+  assert.equal(cRebind.ok, true);
+  assert.equal(cRebind.ticket.ip, "205.147.17.29");
+  assert.equal(cRebind.ticket.uaHash, "ios-ig-ua");
+  assert.equal(rebindStore.consumeScript(tMeta.ticketId, { ip: "205.147.17.29", uaHash: "ios-ig-ua", allowRebind: true }).reason, "SCRIPT_TICKET_REUSED");
 
   // 4) Engine hardness option & CLI help flags check
   const engHard = createProxySnareEngine({ secret: Buffer.alloc(32, 0x42), hardness: "hardened" });
