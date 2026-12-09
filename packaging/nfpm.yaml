@@ -8,7 +8,7 @@
 name: proxysnare
 arch: all
 platform: linux
-version: "2.1.0"
+version: "2.2.0"
 release: "1"
 section: net
 priority: optional

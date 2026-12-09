@@ -9,7 +9,7 @@
 <h1 align="center">ProxySnare</h1>
 
 <p align="center">
-  <a href="https://github.com/HusX99/proxysnare"><img src="assets/badges/version.svg" alt="version: 2.1.0" /></a>
+  <a href="https://github.com/HusX99/proxysnare"><img src="assets/badges/version.svg" alt="version: 2.2.0" /></a>
   <a href="#architecture"><img src="assets/badges/protocol.svg" alt="protocol: ECDH P-256 + HMAC" /></a>
   <a href="#features"><img src="assets/badges/defense.svg" alt="defense: rotating canary" /></a>
   <a href="#quickstart"><img src="assets/badges/deps.svg" alt="deps: 0" /></a>

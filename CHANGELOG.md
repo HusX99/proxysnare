@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to **ProxySnare** are documented in this file.
+This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **MIT License**.
+
+## [2.2.0] - 2026-12-09
+
+### Added
+- Parameterized **Hardness Profiles** (`relaxed`, `standard`, `strict`, `hardened`, `fortress`) with CLI flags (`--hardness`, `--ban-file`, `--ban-schedule`, `--ip-hard-threshold`, `--subnet-threshold`, `--tarpit-ms`) and environment overrides (`parseHardnessOverridesFromEnv`).
+- Persistent disk-backed IP and `/24` (IPv4) / `/48` (IPv6) subnet ban ledger (`0600` atomic writes) with repeat-offender tier escalation and anti-hammering ban extension (`proxysnare/rate-limit`).
+- **Blind Server-Side Telemetry Judge** (`evaluateBlindTelemetry`), polymorphic single-use ticket store (`createPolymorphicTicketStore`), opaque encrypted telemetry envelopes, SVG Bezier witness verification, and capability cookie helpers (`proxysnare/polymorphic`).
+- Social media in-app browser (iOS `WKWebView` / Android WebView) compatibility, atomic single-use script ticket rebind, and social preview crawler classification.
+
+### Security
+- Fixed IPv6 `/48` subnet canonicalization (RFC 5952) and excluded private/link-local IPv4 ranges (`10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `0/8`) from subnet quarantine.
+- Added stamped-boot recovery (`X-PS-Next-Boot`, DOM fallback, and pre-handshake abort restoration) when `disableBootEndpoint` is enabled.
+- Hardened durable external-store session retirement on `maxRequestsPerSession`, PoW difficulty validation, constant-time hex comparison, trusted-proxy `X-Forwarded-Proto` scoping, `enforceScriptFetchDest` gating + `no-store` caching, and `disallowIframeBoot` enforcement on wildcard reverse proxies.
+
+### Fixed
+- Preserved original HTTP status and recovery headers (`Retry-After`, `X-PS-Rehandshake`, `X-PS-Redirect-Get`) in `silentReject` mode.
+- Excluded `monitor` mode from quarantine blocking on `/boot` and inline HTML boot stamping.
+- Honored explicit `blockSoftwareWebgl: false` overrides in unified mode and aligned CLI `--dry-run` previews with all new flags.
+
+## [2.1.0] - 2026-12-08
+
+### Added
+- Unified ProxySnare + VeilBreak single-bundle shield, `PS_ECDH_V2` with ECDSA authentication, stealth mode, Fetch-Metadata enforcement, and cross-distro packaging.
