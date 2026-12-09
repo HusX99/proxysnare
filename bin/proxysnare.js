@@ -11,6 +11,9 @@ const {
   escapeHtmlAttr,
   compileNaturalLanguage,
   normalizeMode,
+  VALID_HARDNESS_LEVELS,
+  normalizeHardnessLevel,
+  parseScheduleMs,
 } = require("../src/index.js");
 
 const pkgVersion = (() => {
@@ -55,6 +58,11 @@ Commands:
                          [--mode paranoid|strict|balanced|monitor|observe|off] [--paths /api,/auth]
                          [--freshness-ms 8000] [--threshold 4] [--pow-bits 12]
                          [--trust-proxy 127.0.0.1,10.0.0.0/8] [--secret-file <path>]
+                         [--stealth] [--trial-rate-limit] [--hardness relaxed|standard|strict|hardened|fortress]
+                         [--max-trials 12] [--lockout-ms 60000] [--ban-schedule 15m,2h,24h,7d]
+                         [--ban-file <path>] [--ip-hard-threshold <n>] [--subnet-threshold <n>] [--tarpit-ms <ms>]
+                         [--max-requests-per-session <n>] [--disable-boot-endpoint]
+                         [--disallow-iframe-boot] [--enforce-script-dest]
                          [--no-inject] [--no-debug-headers]
   node bin/proxysnare.js demo [--port 8088] [--host 127.0.0.1] [--mode paranoid|strict|balanced|monitor|observe|off]
   node bin/proxysnare.js bundle [--mode paranoid|strict|balanced|monitor|observe|off] [--paths /api]
@@ -122,8 +130,30 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
     "--trust-proxy",
     "--secret",
     "--secret-file",
+    "--max-trials",
+    "--lockout-ms",
+    "--hardness",
+    "--ban-file",
+    "--ban-schedule",
+    "--ip-hard-threshold",
+    "--subnet-threshold",
+    "--tarpit-ms",
+    "--max-requests-per-session",
   ]);
-  const boolFlags = new Set(["--dry-run", "--json", "--no-inject", "--no-debug-headers", "--unified", "--sri", "--no-sri"]);
+  const boolFlags = new Set([
+    "--dry-run",
+    "--json",
+    "--no-inject",
+    "--no-debug-headers",
+    "--unified",
+    "--sri",
+    "--no-sri",
+    "--stealth",
+    "--trial-rate-limit",
+    "--disable-boot-endpoint",
+    "--disallow-iframe-boot",
+    "--enforce-script-dest",
+  ]);
   let endOfFlags = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -163,6 +193,11 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
       else if (a === "--unified") opts.unified = true;
       else if (a === "--sri") opts.sri = true;
       else if (a === "--no-sri") opts.sri = false;
+      else if (a === "--stealth") opts.stealthMode = true;
+      else if (a === "--trial-rate-limit") opts.trialRateLimit = true;
+      else if (a === "--disable-boot-endpoint") opts.disableBootEndpoint = true;
+      else if (a === "--disallow-iframe-boot") opts.disallowIframeBoot = true;
+      else if (a === "--enforce-script-dest") opts.enforceScriptFetchDest = true;
       continue;
     }
 
@@ -212,6 +247,33 @@ function parseFlags(args, { allowPositional = false, allowedFlags = null } = {})
       } else if (a === "--secret-file") {
         if (!val.trim()) throw new Error("Flag '--secret-file' cannot be empty");
         opts.secret = fs.readFileSync(val.trim(), "utf8").trim();
+      } else if (a === "--max-trials") {
+        opts.maxTrialsPerWindow = parsePositiveIntFlag("--max-trials", val);
+      } else if (a === "--lockout-ms") {
+        const ms = parsePositiveIntFlag("--lockout-ms", val);
+        if (ms < 1000) throw new Error("Invalid --lockout-ms value: expected >= 1000");
+        opts.baseLockoutMs = ms;
+      } else if (a === "--hardness") {
+        const lvl = String(val || "").trim().toLowerCase();
+        if (!VALID_HARDNESS_LEVELS.includes(lvl)) {
+          throw new Error(`Invalid --hardness value '${val}': expected one of ${VALID_HARDNESS_LEVELS.join("|")}`);
+        }
+        opts.hardness = normalizeHardnessLevel(lvl);
+      } else if (a === "--ban-file") {
+        if (!val.trim()) throw new Error("Flag '--ban-file' cannot be empty");
+        opts.banStorePath = val.trim();
+      } else if (a === "--ban-schedule") {
+        const parsed = parseScheduleMs(val);
+        if (!parsed) throw new Error(`Invalid --ban-schedule '${val}': expected comma-separated durations like 15m,2h,24h,7d`);
+        opts.lockoutScheduleMs = parsed;
+      } else if (a === "--ip-hard-threshold") {
+        opts.ipHardThreshold = parsePositiveIntFlag("--ip-hard-threshold", val);
+      } else if (a === "--subnet-threshold") {
+        opts.subnetHardThreshold = parseNonNegIntFlag("--subnet-threshold", val, 1000);
+      } else if (a === "--tarpit-ms") {
+        opts.tarpitMs = parseNonNegIntFlag("--tarpit-ms", val, 10000);
+      } else if (a === "--max-requests-per-session") {
+        opts.maxRequestsPerSession = parsePositiveIntFlag("--max-requests-per-session", val);
       }
       continue;
     }
@@ -351,6 +413,20 @@ const PROTECT_FLAGS = new Set([
   "--trust-proxy",
   "--secret",
   "--secret-file",
+  "--stealth",
+  "--trial-rate-limit",
+  "--hardness",
+  "--max-trials",
+  "--lockout-ms",
+  "--ban-file",
+  "--ban-schedule",
+  "--ip-hard-threshold",
+  "--subnet-threshold",
+  "--tarpit-ms",
+  "--max-requests-per-session",
+  "--disable-boot-endpoint",
+  "--disallow-iframe-boot",
+  "--enforce-script-dest",
   "--no-inject",
   "--no-debug-headers",
 ]);
@@ -551,6 +627,27 @@ async function main() {
       await runDemo(plan.options.port, plan.options.mode, flags.host || "127.0.0.1", Boolean(flags.json));
       return;
     }
+    const trialRateLimitOpt =
+      flags.trialRateLimit ||
+      flags.hardness !== undefined ||
+      flags.maxTrialsPerWindow !== undefined ||
+      flags.baseLockoutMs !== undefined ||
+      flags.lockoutScheduleMs !== undefined ||
+      flags.banStorePath !== undefined ||
+      flags.ipHardThreshold !== undefined ||
+      flags.subnetHardThreshold !== undefined ||
+      flags.tarpitMs !== undefined
+        ? {
+            ...(flags.hardness !== undefined ? { hardness: flags.hardness } : {}),
+            ...(flags.maxTrialsPerWindow !== undefined ? { maxTrialsPerWindow: flags.maxTrialsPerWindow } : {}),
+            ...(flags.baseLockoutMs !== undefined ? { baseLockoutMs: flags.baseLockoutMs } : {}),
+            ...(flags.lockoutScheduleMs !== undefined ? { lockoutScheduleMs: flags.lockoutScheduleMs } : {}),
+            ...(flags.banStorePath !== undefined ? { banStorePath: flags.banStorePath } : {}),
+            ...(flags.ipHardThreshold !== undefined ? { ipHardThreshold: flags.ipHardThreshold } : {}),
+            ...(flags.subnetHardThreshold !== undefined ? { subnetHardThreshold: flags.subnetHardThreshold } : {}),
+            ...(flags.tarpitMs !== undefined ? { tarpitMs: flags.tarpitMs } : {}),
+          }
+        : undefined;
     const shield = createProxySnareServer({
       ...plan.options,
       freshnessMs: flags.freshnessMs,
@@ -559,6 +656,12 @@ async function main() {
       secret: resolveSecret(flags.secret),
       injectGuard: flags.injectGuard,
       exposeDebugHeaders: flags.exposeDebugHeaders,
+      stealthMode: flags.stealthMode,
+      disableBootEndpoint: flags.disableBootEndpoint,
+      disallowIframeBoot: flags.disallowIframeBoot,
+      enforceScriptFetchDest: flags.enforceScriptFetchDest,
+      maxRequestsPerSession: flags.maxRequestsPerSession,
+      trialRateLimit: trialRateLimitOpt,
       onDetect: (ev) => {
         console.error(
           `[proxysnare] ${ev.blocked ? "BLOCKED" : "FLAGGED"} ${ev.method} ${ev.path} score=${ev.score}/${ev.threshold} reasons=${ev.reasons.map((r) => r.code).join(",")}`
@@ -593,6 +696,27 @@ async function main() {
       console.error("Missing --target <url> (example: node bin/proxysnare.js protect --target http://127.0.0.1:3000 --port 8080)");
       process.exit(1);
     }
+    const trialRateLimitOpt =
+      f.trialRateLimit ||
+      f.hardness !== undefined ||
+      f.maxTrialsPerWindow !== undefined ||
+      f.baseLockoutMs !== undefined ||
+      f.lockoutScheduleMs !== undefined ||
+      f.banStorePath !== undefined ||
+      f.ipHardThreshold !== undefined ||
+      f.subnetHardThreshold !== undefined ||
+      f.tarpitMs !== undefined
+        ? {
+            ...(f.hardness !== undefined ? { hardness: f.hardness } : {}),
+            ...(f.maxTrialsPerWindow !== undefined ? { maxTrialsPerWindow: f.maxTrialsPerWindow } : {}),
+            ...(f.baseLockoutMs !== undefined ? { baseLockoutMs: f.baseLockoutMs } : {}),
+            ...(f.lockoutScheduleMs !== undefined ? { lockoutScheduleMs: f.lockoutScheduleMs } : {}),
+            ...(f.banStorePath !== undefined ? { banStorePath: f.banStorePath } : {}),
+            ...(f.ipHardThreshold !== undefined ? { ipHardThreshold: f.ipHardThreshold } : {}),
+            ...(f.subnetHardThreshold !== undefined ? { subnetHardThreshold: f.subnetHardThreshold } : {}),
+            ...(f.tarpitMs !== undefined ? { tarpitMs: f.tarpitMs } : {}),
+          }
+        : undefined;
     const shield = createProxySnareServer({
       target: f.target,
       mode: f.mode || "strict",
@@ -604,6 +728,12 @@ async function main() {
       secret: resolveSecret(f.secret),
       injectGuard: f.injectGuard,
       exposeDebugHeaders: f.exposeDebugHeaders,
+      stealthMode: f.stealthMode,
+      disableBootEndpoint: f.disableBootEndpoint,
+      disallowIframeBoot: f.disallowIframeBoot,
+      enforceScriptFetchDest: f.enforceScriptFetchDest,
+      maxRequestsPerSession: f.maxRequestsPerSession,
+      trialRateLimit: trialRateLimitOpt,
       onDetect: (ev) => {
         console.error(
           `[proxysnare] ${ev.blocked ? "BLOCKED" : "FLAGGED"} ${ev.method} ${ev.path} score=${ev.score}/${ev.threshold} reasons=${ev.reasons.map((r) => r.code).join(",")}`

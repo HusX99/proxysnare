@@ -42,6 +42,8 @@ function stripLeadingShebang(src) {
 function buildStandaloneCliBundle() {
   const srcFiles = [
     "src/presets.js",
+    "src/rate-limit.js",
+    "src/polymorphic.js",
     "src/detector.js",
     "src/browser-guard.js",
     "src/middleware.js",

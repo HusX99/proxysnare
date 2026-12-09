@@ -1,5 +1,6 @@
 import type * as http from "node:http";
 import type { NormalizedProxySnareMode, ProxySnareBootChallenge, ProxySnareEngine } from "./detector.js";
+import type { TrialRateLimiter } from "./rate-limit.js";
 import type {
   ProxySnareAtomicStore,
   ProxySnareMiddleware,
@@ -86,6 +87,7 @@ export type UnifiedMiddlewareFactoryOptions =
 export interface UnifiedMiddleware {
   (req: ProxySnareRequest, res: http.ServerResponse, next?: (err?: unknown) => void): Promise<boolean>;
   engine: ProxySnareEngine;
+  rateLimiter: TrialRateLimiter | null;
   proxysnare: ProxySnareMiddleware;
   veilbreak: unknown;
   mode: NormalizedProxySnareMode;
@@ -101,6 +103,7 @@ export interface UnifiedMiddleware {
 export interface UnifiedShieldServer {
   server: http.Server;
   engine: ProxySnareEngine;
+  rateLimiter: TrialRateLimiter | null;
   middleware: ProxySnareMiddleware;
   veilbreak: unknown;
   mode: NormalizedProxySnareMode;

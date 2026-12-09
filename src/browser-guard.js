@@ -82,7 +82,7 @@ const STEALTH_RENAME_LIST = [
   "__psGuardMain", "INITIAL_BOOT_INLINE", "INITIAL_BOOT_ARG",
   "computeRuntimeGuardHash", "computeGuardHashWithRealm", "finalizeGuardHashWithRealm",
   "buildRuntimeContextHeader", "solvePow", "acquireBootChallenge", "ensureSession",
-  "signRequestFields", "parseBootAttr", "collectVeilBreakProof",
+  "signRequestFields", "parseBootAttr", "collectVeilBreakProof", "collectHandshakeProof", "getTrustedVeilBreak",
   "verifyAllIntrinsicsWithRealm", "checkGuardIdentityFast", "checkSubtleIdentityFast",
   "openVerifiedFreshRealm", "openBaseFreshRealm", "runHardwareProbes",
   "mergeLiveDynamicSignals", "probeCdpWithConsole", "getProbePromise",
@@ -314,6 +314,7 @@ function buildBrowserGuardScript({
   const powEnc = isStealthMode ? encodeXorAscii(powPfxStr, `pow|${mangleSeed}`) : null;
   const hkdfEnc = isStealthMode ? encodeXorAscii(hkdfPfxStr, `hkdf|${mangleSeed}`) : null;
   const signEnc = isStealthMode ? encodeXorAscii(signPfxStr, `sign|${mangleSeed}`) : null;
+  const authEnc = isStealthMode ? encodeXorAscii("PS_HS_AUTH_V1|", `auth|${mangleSeed}`) : null;
   const hasEmbeddedVb = typeof embeddedVeilBreakScript === "string" && embeddedVeilBreakScript.trim().length > 0;
   const embeddedVbJson = escapeInlineJson(hasEmbeddedVb);
   const embeddedVbBlock = hasEmbeddedVb
@@ -803,11 +804,18 @@ function buildBrowserGuardScript({
     const _subtle = typeof crypto !== "undefined" && crypto && crypto.subtle ? crypto.subtle : null;
     const _subtleProto = _subtle ? _getProto(_subtle) : null;
     const _SUBTLE_METHODS = ["generateKey", "exportKey", "importKey", "deriveBits", "deriveKey", "verify", "sign", "digest"];
+    const _EXTRA_SUBTLE_METHODS = ["decrypt", "encrypt", "wrapKey", "unwrapKey"];
     const _pp = Object.create(null);
+    const _ppe = Object.create(null);
     if (_subtle) {
       for (let i = 0; i < _SUBTLE_METHODS.length; i++) {
         const m = _SUBTLE_METHODS[i];
         _pp[m] = (_subtleProto && typeof _subtleProto[m] === "function") ? _subtleProto[m] : _subtle[m];
+      }
+      for (let i = 0; i < _EXTRA_SUBTLE_METHODS.length; i++) {
+        const m = _EXTRA_SUBTLE_METHODS[i];
+        const fn = (_subtleProto && typeof _subtleProto[m] === "function") ? _subtleProto[m] : _subtle[m];
+        if (typeof fn === "function") _ppe[m] = fn;
       }
     }
 
@@ -832,14 +840,14 @@ function buildBrowserGuardScript({
 
     // Fail-closed pre-existing global check: NEVER bail out early via forgeable Function.prototype.toString() comparisons!
     // If a preload script pre-defined window.ProxySnare, mark _initTampered = true AND still wrap fetch/XHR + run embedded VeilBreak.
-    let _initTampered = false;
+    let _initTampered = false;${isStealthMode ? "" : `
     try {
       if (_p0(window, "ProxySnare")) {
         _initTampered = true;
       }
     } catch {
       _initTampered = true;
-    }
+    }`}
 
     // Hoisted DataView-free, _Uint8Array/_Int32Array-only FIPS 180-4 SHA-256 kernel (initialized BEFORE embeddedVbBlock to avoid TDZ on synchronous cold-boot probes!)
     const _HEX = "0123456789abcdef";
@@ -981,7 +989,7 @@ function buildBrowserGuardScript({
     const __VB_PRIVATE_REGISTER__ = (api) => {
       if (!_privateVbApi && api && typeof api === "object") {
         const rec = _objCreate(null);
-        rec.collectHandshakeProof = typeof api.collectHandshakeProof === "function" ? api.collectHandshakeProof : null;
+        ${isStealthMode ? `rec._hp = typeof api._hp === "function" ? api._hp : null;` : `rec.collectHandshakeProof = typeof api.collectHandshakeProof === "function" ? api.collectHandshakeProof : (typeof api._hp === "function" ? api._hp : null);`}
         rec.getLastInteraction = typeof api.getLastInteraction === "function" ? api.getLastInteraction : null;
         rec.antiCdp = Boolean(api.antiCdp);
         rec.mode = _String(api.mode || "");
@@ -1019,9 +1027,9 @@ function buildBrowserGuardScript({
     };
     const scriptEl = typeof document !== "undefined" ? document.currentScript : null;
     const VB_BRIDGE_TOKEN = _readAttr(scriptEl, "data-vb-bridge") || "";
-    const VB_INTERNAL_SYM = _SymbolFor ? _SymbolFor("__VEILBREAK_INTERNAL__") : null;
-    const VB_TAMPER_SYM = _SymbolFor ? _SymbolFor("__VB_BRIDGE_TAMPERED__") : null;
-    const VB_BRIDGE_SYM = _SymbolFor ? (VB_BRIDGE_TOKEN ? _SymbolFor("__VB_CH_" + VB_BRIDGE_TOKEN) : VB_INTERNAL_SYM) : null;
+    const VB_INTERNAL_SYM = ${isStealthMode && hasEmbeddedVb ? "null" : `_SymbolFor ? _SymbolFor("__VEILBREAK_INTERNAL__") : null`};
+    const VB_TAMPER_SYM = ${isStealthMode && hasEmbeddedVb ? "null" : `_SymbolFor ? _SymbolFor("__VB_BRIDGE_TAMPERED__") : null`};
+    const VB_BRIDGE_SYM = ${isStealthMode && hasEmbeddedVb ? "null" : `_SymbolFor ? (VB_BRIDGE_TOKEN ? _SymbolFor("__VB_CH_" + VB_BRIDGE_TOKEN) : VB_INTERNAL_SYM) : null`};
     function _p3(raw) {
       const s = _String(raw || "");
       const h = _ra(_p7, s, ["#"]);
@@ -1188,11 +1196,11 @@ function buildBrowserGuardScript({
         const c = _ra(_p11, s, [i]);
         if (c === 61 || c === 32 || c === 9 || c === 10 || c === 13) continue;
         const v = b64Val(c);
-        if (v < 0) throw new _Error("PROXYSNARE_BAD_BASE64");
+        if (v < 0) throw new _Error(${isStealthMode ? '"E_B64"' : '"PROXYSNARE_BAD_BASE64"'});
         vals[count++] = v;
       }
       const rem = count & 3;
-      if (rem === 1) throw new _Error("PROXYSNARE_BAD_BASE64");
+      if (rem === 1) throw new _Error(${isStealthMode ? '"E_B64"' : '"PROXYSNARE_BAD_BASE64"'});
       const byteLen = ((count >>> 2) * 3) + (rem === 2 ? 1 : rem === 3 ? 2 : 0);
       const out = new _Uint8Array(byteLen);
       let o = 0;
@@ -1215,9 +1223,10 @@ function buildBrowserGuardScript({
 
     function parseBootAttr(el) {
       try {
-        const raw = _readAttr(el, "data-ps-boot");
+        const _bAttr = ${isStealthMode ? `_dx(${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba|${mangleSeed}`).a)},${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba|${mangleSeed}`).b)})` : '"data-ps-boot"'};
+        const raw = _readAttr(el, _bAttr);
         if (STEALTH_MODE && el && typeof el.removeAttribute === "function") {
-          try { el.removeAttribute("data-ps-boot"); } catch {}
+          try { el.removeAttribute(_bAttr); } catch {}
           try { el.removeAttribute("data-require-vb"); } catch {}
           try { el.removeAttribute("data-unified-bundle"); } catch {}
         }
@@ -3162,7 +3171,7 @@ function buildBrowserGuardScript({
     }
 
     function _pd() {
-      if (!isPromiseIntegrityOk()) throw new _Error("PROXYSNARE_PROMISE_TAMPERED");
+      if (!isPromiseIntegrityOk()) throw new _Error(${isStealthMode ? '"E_PT"' : '"PROXYSNARE_PROMISE_TAMPERED"'});
     }
 
     // Boxes resolved values inside a null-prototype object after re-checking Promise/iterator integrity on settlement
@@ -3170,7 +3179,7 @@ function buildBrowserGuardScript({
     function _p5(p) {
       _pd();
       if (!p || (typeof p !== "object" && typeof p !== "function") || _ra(_hasOwn, p, ["constructor"]) || _ra(_hasOwn, p, ["then"])) {
-        throw new _Error("PROXYSNARE_PROMISE_TAMPERED");
+        throw new _Error(${isStealthMode ? '"E_PT"' : '"PROXYSNARE_PROMISE_TAMPERED"'});
       }
       return new _p6((resolve, reject) => {
         _ra(_nativePromiseThen, p, [
@@ -3249,7 +3258,7 @@ function buildBrowserGuardScript({
           if (ok) return nonce;
         }
       }
-      throw new _Error("PROXYSNARE_POW_TIMEOUT");
+      throw new _Error(${isStealthMode ? '"E_PW"' : '"PROXYSNARE_POW_TIMEOUT"'});
     }
 
     function hasSameOriginGateScriptEl(origin) {
@@ -3319,7 +3328,8 @@ function buildBrowserGuardScript({
     }
 
     function getTrustedVeilBreak() {
-      if (EMBEDDED_VB) return _privateVbApi;
+      if (EMBEDDED_VB) return _privateVbApi;${isStealthMode && hasEmbeddedVb ? `
+      return null;` : `
       // Fail closed if VB_TAMPER_SYM is present on window with ANY value (prevents pre-defining { value: false, configurable: false }!)
       if (VB_TAMPER_SYM && (_ra(_hasOwn, window, [VB_TAMPER_SYM]) || window[VB_TAMPER_SYM] !== undefined)) return null;
       const sym = VB_BRIDGE_TOKEN ? VB_BRIDGE_SYM : VB_INTERNAL_SYM;
@@ -3337,7 +3347,7 @@ function buildBrowserGuardScript({
         return desc.value;
       } catch {
         return null;
-      }
+      }`}
     }
 
     function rememberVerifiedUrl(u, pinned = false) {
@@ -4197,13 +4207,32 @@ function buildBrowserGuardScript({
     let lastIframeConsoleProbeTs = -1;
     let lastIframeConsoleRes = { tripped: false, ok: false };
     function probeCdpWithNativeConsole(bypassIframeThrottle = false) {
+      const runCdpProbes = (dbgFn, dbgCtx) => {
+        let tripped = false;
+        const e = new _Error();
+        _defGet(e, "stack", () => { tripped = true; return ""; });
+        _ra(dbgFn, dbgCtx, [e]);
+        if (!tripped) {
+          const pDesc = _p0(_Error, "prepareStackTrace");
+          if (pDesc && !pDesc.configurable && (!pDesc.writable || pDesc.get || pDesc.set)) {
+            return { tripped: true, ok: false };
+          }
+          if (!pDesc || (!pDesc.get && !pDesc.set && pDesc.writable)) {
+            const prev = pDesc ? _Error.prepareStackTrace : undefined;
+            try {
+              const e2 = new _Error("p");
+              _Error.prepareStackTrace = () => { tripped = true; return ""; };
+              _ra(dbgFn, dbgCtx, [e2]);
+            } finally {
+              try { if (pDesc) _Error.prepareStackTrace = prev; else delete _Error.prepareStackTrace; } catch {}
+            }
+          }
+        }
+        return { tripped, ok: true };
+      };
       if (_consoleDebug) {
         try {
-          let tripped = false;
-          const e = new _Error();
-          _defGet(e, "stack", () => { tripped = true; return ""; });
-          _consoleDebug(e);
-          return { tripped, ok: true };
+          return runCdpProbes(_consoleDebug, console);
         } catch {
           return { tripped: false, ok: false };
         }
@@ -4220,12 +4249,9 @@ function buildBrowserGuardScript({
         if (realm.ok && realm.win && realm.win.console && typeof realm.win.console.debug === "function") {
           const fDbg = realm.win.console.debug;
           if (fDbg.name === "debug" && isNativeNamed(fDbg, "debug", realm.fToStr, realm.fExec)) {
-            let tripped = false;
-            const e = new _Error();
-            _defGet(e, "stack", () => { tripped = true; return ""; });
-            _ra(fDbg, realm.win.console, [e]);
+            const res = runCdpProbes(fDbg, realm.win.console);
             lastIframeConsoleProbeTs = now;
-            lastIframeConsoleRes = { tripped, ok: true };
+            lastIframeConsoleRes = res;
             return lastIframeConsoleRes;
           }
         }
@@ -4474,7 +4500,7 @@ function buildBrowserGuardScript({
               }
               if (!isGuardFrame) {
                 const topFn = _csGetFnName ? _ra(_csGetFnName, s, []) : null;
-                if (topFn === "_q7" || topFn === "proxySnareFetch" || topFn === "proxySnareXhrSend") {
+                if (topFn === "_q7" || topFn === proxySnareFetch.name || topFn === proxySnareXhrSend.name) {
                   isGuardFrame = true;
                 }
               }
@@ -4684,17 +4710,19 @@ function buildBrowserGuardScript({
                 }
               }
               if (!isGuardFrame) {
+                const _fnF = proxySnareFetch.name;
+                const _fnX = proxySnareXhrSend.name;
                 if (
                   (_p4 &&
                     (_ra(_p1, ln, ["at _q7 ("]) ||
-                      _ra(_p1, ln, ["at proxySnareFetch ("]) ||
-                      _ra(_p1, ln, ["at Window.proxySnareFetch ("]) ||
-                      _ra(_p1, ln, ["at proxySnareXhrSend ("]) ||
-                      _ra(_p1, ln, ["at XMLHttpRequest.proxySnareXhrSend ("]))) ||
+                      _ra(_p1, ln, ["at " + _fnF + " ("]) ||
+                      _ra(_p1, ln, ["at Window." + _fnF + " ("]) ||
+                      _ra(_p1, ln, ["at " + _fnX + " ("]) ||
+                      _ra(_p1, ln, ["at XMLHttpRequest." + _fnX + " ("]))) ||
                   (!_p4 &&
                     (_ra(_p1, ln, ["_q7@"]) ||
-                      _ra(_p1, ln, ["proxySnareFetch@"]) ||
-                      _ra(_p1, ln, ["proxySnareXhrSend@"])))
+                      _ra(_p1, ln, [_fnF + "@"]) ||
+                      _ra(_p1, ln, [_fnX + "@"])))
                 ) {
                   isGuardFrame = true;
                 }
@@ -4980,7 +5008,41 @@ function buildBrowserGuardScript({
           return "TAMPERED_SUBTLE";
         }
       }
+      for (let i = 0; i < _EXTRA_SUBTLE_METHODS.length; i++) {
+        const m = _EXTRA_SUBTLE_METHODS[i];
+        const cap = _ppe[m];
+        const cur = _subtle[m];
+        if (cap) {
+          if (cur !== cap || _ra(_hasOwn, _subtle, [m]) || (_subtleProto && _subtleProto[m] !== cap)) {
+            return "TAMPERED_SUBTLE";
+          }
+        } else if (typeof cur === "function") {
+          return "TAMPERED_SUBTLE";
+        }
+      }
       return "";
+    }
+
+    function checkExtraNativeMethods(checkToStr, checkExec, fApply, fWin) {
+      if (!fWin) return true;
+      const cl = [
+        [typeof Response === "function" && Response.prototype, fWin.Response && fWin.Response.prototype, ["arrayBuffer","text","json","blob","clone"]],
+        [typeof TextDecoder === "function" && TextDecoder.prototype, fWin.TextDecoder && fWin.TextDecoder.prototype, ["decode"]],
+        [typeof JSON !== "undefined" && JSON, fWin.JSON, ["parse","stringify"]],
+        [typeof URL === "function" && URL, fWin.URL, ["createObjectURL","revokeObjectURL"]],
+        [typeof DOMParser === "function" && DOMParser.prototype, fWin.DOMParser && fWin.DOMParser.prototype, ["parseFromString"]],
+        [typeof WebAssembly !== "undefined" && WebAssembly, fWin.WebAssembly, ["instantiate","instantiateStreaming","compile"]],
+        [typeof Worker === "function" && Worker.prototype, fWin.Worker && fWin.Worker.prototype, ["postMessage","terminate"]],
+      ];
+      for (let g = 0; g < cl.length; g++) {
+        const o = cl[g][0], fo = cl[g][1], ns = cl[g][2];
+        if (!o || !fo) continue;
+        for (let j = 0; j < ns.length; j++) {
+          const n = ns[j], f = o[n], ff = fo[n];
+          if (typeof ff === "function" && (("prototype" in ff) || !isNativeNamed(ff, n, checkToStr, checkExec, fApply) || typeof f !== "function" || ("prototype" in f) || !isNativeNamed(f, n, checkToStr, checkExec, fApply))) return false;
+        }
+      }
+      return true;
     }
 
     function finalizeGuardHashWithRealm(checkToStr, checkExec, hashSource, fWin = null) {
@@ -4990,10 +5052,36 @@ function buildBrowserGuardScript({
       }
       const subtleErr = checkSubtleIdentityFast();
       if (subtleErr) return subtleErr;
+      const fSubtleProto = fWin && fWin.SubtleCrypto ? fWin.SubtleCrypto.prototype : null;
+      const isRealCxxSubtle = _pp.generateKey && !("prototype" in _pp.generateKey);
       for (let i = 0; i < _SUBTLE_METHODS.length; i++) {
         const m = _SUBTLE_METHODS[i];
         if (!isNativeNamed(_pp[m], m, checkToStr, checkExec, fApply)) {
           return "TAMPERED_SUBTLE";
+        }
+        if (isRealCxxSubtle && fSubtleProto && typeof fSubtleProto[m] === "function" && (("prototype" in fSubtleProto[m]) || ("prototype" in _pp[m]))) {
+          return "TAMPERED_SUBTLE";
+        }
+      }
+      if (isRealCxxSubtle) {
+        for (let i = 0; i < _EXTRA_SUBTLE_METHODS.length; i++) {
+          const m = _EXTRA_SUBTLE_METHODS[i];
+          const cap = _ppe[m];
+          const fFn = fSubtleProto ? fSubtleProto[m] : null;
+          if (typeof fFn === "function") {
+            if (
+              ("prototype" in fFn) ||
+              !isNativeNamed(fFn, m, checkToStr, checkExec, fApply) ||
+              !cap ||
+              ("prototype" in cap) ||
+              !isNativeNamed(cap, m, checkToStr, checkExec, fApply)
+            ) {
+              return "TAMPERED_SUBTLE";
+            }
+          }
+        }
+        if (!checkExtraNativeMethods(checkToStr, checkExec, fApply, fWin)) {
+          return "TAMPERED_GUARD";
         }
       }
       if (!hashSource) return "UNPINNED_OK";
@@ -5075,7 +5163,7 @@ function buildBrowserGuardScript({
       if (signal && signal.aborted) return null;
       const invokeVb = async (vb) => {
         _pd();
-        const rawP = vb.collectHandshakeProof(challenge);
+        const rawP = ${isStealthMode ? "vb._hp(challenge)" : "vb.collectHandshakeProof(challenge)"};
         let resVal;
         if (rawP && rawP instanceof _p6) {
           const box = await _p5(signal ? raceSignal(rawP, signal) : rawP);
@@ -5091,7 +5179,7 @@ function buildBrowserGuardScript({
         return copyNullProtoProof(resVal);
       };
       const vb0 = getTrustedVeilBreak();
-      if (vb0 && typeof vb0.collectHandshakeProof === "function") {
+      if (vb0 && typeof ${isStealthMode ? "vb0._hp" : "vb0.collectHandshakeProof"} === "function") {
         try { return await invokeVb(vb0); } catch { return null; }
       }
       if (!REQUIRE_VB) return null;
@@ -5101,7 +5189,7 @@ function buildBrowserGuardScript({
         if (signal && signal.aborted) return null;
         if (!EMBEDDED_VB && VB_TAMPER_SYM && _ra(_hasOwn, window, [VB_TAMPER_SYM])) return null;
         const vb = getTrustedVeilBreak();
-        if (vb && typeof vb.collectHandshakeProof === "function") {
+        if (vb && typeof ${isStealthMode ? "vb._hp" : "vb.collectHandshakeProof"} === "function") {
           try { return await invokeVb(vb); } catch { return null; }
         }
         await new _p6((r) => {
@@ -5223,8 +5311,8 @@ function buildBrowserGuardScript({
       }
       const norm = normalizeClientPath(raw);
       return (
-        norm === BASE + "/handshake" ||
-        norm === BASE + "/boot" ||
+        norm === BASE + "/handshake" ||${disableBootEndpoint ? "" : `
+        norm === BASE + "/boot" ||`}
         norm === BASE + "/guard.js" ||
         norm === BASE + "/health"
       );
@@ -5281,7 +5369,7 @@ function buildBrowserGuardScript({
 
     function assertSecureWebCrypto() {
       if (!_subtle) {
-        throw new Error("PROXYSNARE_REQUIRES_SECURE_CONTEXT: WebCrypto (crypto.subtle) requires HTTPS or localhost.");
+        throw new Error(${isStealthMode ? '"E_SC"' : '"PROXYSNARE_REQUIRES_SECURE_CONTEXT: WebCrypto (crypto.subtle) requires HTTPS or localhost."'});
       }
     }
 
@@ -5329,8 +5417,8 @@ function buildBrowserGuardScript({
         out.fromStamped = true;
         return out;
       }
-      pendingBoot = null;
-      if (DISABLE_BOOT_ENDPOINT) throw new _Error(STEALTH_MODE ? "E_INIT" : "PROXYSNARE_BOOT_DISABLED");
+      pendingBoot = null;${disableBootEndpoint ? `
+      throw new _Error(${isStealthMode ? '"E_INIT"' : '"PROXYSNARE_BOOT_DISABLED"'});` : `
       if (!origFetch) throw new _Error("PROXYSNARE_FETCH_UNAVAILABLE");
       const bootInit = _objCreate(null);
       bootInit.method = "GET";
@@ -5346,13 +5434,13 @@ function buildBrowserGuardScript({
       const out = _objCreate(null);
       out.boot = bootJsonObj;
       out.fromStamped = false;
-      return out;
+      return out;`}
     }
 
     async function ensureSession(forceNew = false, signal = null) {
       assertSecureWebCrypto();
       _pd();
-      if (!origFetch) throw new _Error("PROXYSNARE_FETCH_UNAVAILABLE");
+      if (!origFetch) throw new _Error(${isStealthMode ? '"E_FU"' : '"PROXYSNARE_FETCH_UNAVAILABLE"'});
       if (signal && signal.aborted) throw mkAbortErr(signal);
       if (state && !forceNew) return true;
       if (forceNew) {
@@ -5402,7 +5490,7 @@ function buildBrowserGuardScript({
           const fromStamped = bootRes.fromStamped;
           _pd();
           if (FAIL_CLOSED_ON_TAMPER && checkSubtleIdentityFast()) {
-            throw new _Error("PROXYSNARE_GUARD_TAMPERED");
+            throw new _Error(${isStealthMode ? '"E_GT"' : '"PROXYSNARE_GUARD_TAMPERED"'});
           }
           const kp = (await _p5(_ra(_pp.generateKey, _subtle, [
             { name: "ECDH", namedCurve: "P-256" },
@@ -5491,9 +5579,9 @@ function buildBrowserGuardScript({
             }
           }
           const finalHsStatus = readRespStatus(resp);
-          if (!(finalHsStatus >= 200 && finalHsStatus < 300)) throw new _Error((STEALTH_MODE ? "E_SH_" : "PROXYSNARE_HANDSHAKE_FAILED_") + finalHsStatus);
+          if (!(finalHsStatus >= 200 && finalHsStatus < 300)) throw new _Error((${isStealthMode ? '"E_SH_"' : '"PROXYSNARE_HANDSHAKE_FAILED_"'}) + finalHsStatus);
           if (FAIL_CLOSED_ON_TAMPER && (guardHash === "TAMPERED_SUBTLE" || guardHash === "TAMPERED_GUARD")) {
-            throw new _Error("PROXYSNARE_GUARD_TAMPERED");
+            throw new _Error(${isStealthMode ? '"E_GT"' : '"PROXYSNARE_GUARD_TAMPERED"'});
           }
           _pd();
           const data = _ResponseJson
@@ -5508,12 +5596,12 @@ function buildBrowserGuardScript({
             !isCleanHsField(data.canary) ||
             (data.serverNowMs !== undefined && (typeof data.serverNowMs !== "number" || !Number.isFinite(data.serverNowMs)))
           ) {
-            throw new _Error("PROXYSNARE_HANDSHAKE_MALFORMED");
+            throw new _Error(${isStealthMode ? '"E_HM"' : '"PROXYSNARE_HANDSHAKE_MALFORMED"'});
           }
 
           if (SERVER_ECDSA_PUB) {
             if (typeof data.serverSigB64 !== "string" || !data.serverSigB64) {
-              throw new _Error("PROXYSNARE_MITM_ECDH_SUBSTITUTION");
+              throw new _Error(${isStealthMode ? '"E_ME"' : '"PROXYSNARE_MITM_ECDH_SUBSTITUTION"'});
             }
             const verifyKey = (await _p5(_ra(_pp.importKey, _subtle, [
               "raw",
@@ -5523,7 +5611,7 @@ function buildBrowserGuardScript({
               ["verify"],
             ]))).v;
             const authTranscript =
-              "PS_HS_AUTH_V1|" +
+              ${authEnc ? `_dx(${escapeInlineJson(authEnc.a)},${escapeInlineJson(authEnc.b)})` : '"PS_HS_AUTH_V1|"'} +
               data.sessionId + "|" +
               clientPubB64 + "|" +
               data.serverPubB64 + "|" +
@@ -5539,7 +5627,7 @@ function buildBrowserGuardScript({
               _encodeUtf8(authTranscript),
             ]))).v;
             if (!sigValid) {
-              throw new _Error("PROXYSNARE_MITM_ECDH_SUBSTITUTION");
+              throw new _Error(${isStealthMode ? '"E_ME"' : '"PROXYSNARE_MITM_ECDH_SUBSTITUTION"'});
             }
           }
 
@@ -5645,7 +5733,7 @@ function buildBrowserGuardScript({
       await ensureSession(false, signal);
       if (signal && signal.aborted) throw mkAbortErr(signal);
       const st = state;
-      if (!st) throw new _Error("PROXYSNARE_SESSION_UNAVAILABLE");
+      if (!st) throw new _Error(${isStealthMode ? '"E_SU"' : '"PROXYSNARE_SESSION_UNAVAILABLE"'});
       const bodyHash =
         bodyBytes.byteLength === 0
           ? _EMPTY_SHA256_HEX
@@ -6035,7 +6123,7 @@ function buildBrowserGuardScript({
         return origSend.call(this, body);
       }
       if (!meta.asyncFlag) {
-        try { console.warn("[ProxySnare] Synchronous XMLHttpRequest to protected route cannot be signed asynchronously:", reqUrl.pathname); } catch {}
+        ${isStealthMode ? "" : 'try { console.warn("[ProxySnare] Synchronous XMLHttpRequest to protected route cannot be signed asynchronously:", reqUrl.pathname); } catch {}'}
         return origSend.call(this, body);
       }
 
@@ -6448,11 +6536,11 @@ function buildBrowserGuardScript({
           const remFb=getRemTmoMs();if(remFb!==null&&remFb<=0){fireXhrTimeout();return;}
           _ra(_nativePromiseThen,runAtt(reqUrl,meta.method,eSnap.sync?eSnap.bytes:body,false,false,false,hasUp,true),[()=>{},(fbErr)=>{
             if(xAbt||!isOp()){meta.activeSend=false;return;}
-            settleXhrQueue(self);try{console.error("[ProxySnare] Monitor fallback XHR failed:",fbErr);}catch{}
+            settleXhrQueue(self);${isStealthMode ? "" : 'try{console.error("[ProxySnare] Monitor fallback XHR failed:",fbErr);}catch{}'}
             if(isOp())failXhrCleanly(self,0,"error",isOp,meta);else meta.activeSend=false;
           }]);return;
         }
-        settleXhrQueue(self);try{console.error("[ProxySnare] Failed to sign XMLHttpRequest:",err);}catch{}
+        settleXhrQueue(self);${isStealthMode ? "" : 'try{console.error("[ProxySnare] Failed to sign XMLHttpRequest:",err);}catch{}'}
         if(isOp())failXhrCleanly(self,0,"error",isOp,meta);else meta.activeSend=false;
       };
       rSl();
@@ -6531,18 +6619,16 @@ function buildBrowserGuardScript({
       XMLHttpRequest.prototype.send = proxySnareXhrSend;
     }
 
-    if (!STEALTH_MODE) {
-      const psApi = _objFreeze({
-        // Never expose internal session state, HMAC CryptoKey, sessionId, or rotating canary!
-        ready: () => enqueueProtected(() => _reflectApply(_nativePromiseThen, ensureSession(false), [() => true])),
-        detectCdpActive: () => detectCdpActive(true),
-        guardHash: () => computeRuntimeGuardHash(true),
-        version: VERSION,
-      });
-      try {
-        _defData(window, "ProxySnare", psApi, false, false, true);
-      } catch {}
-    }
+    ${isStealthMode ? "" : `const psApi = _objFreeze({
+      // Never expose internal session state, HMAC CryptoKey, sessionId, or rotating canary!
+      ready: () => enqueueProtected(() => _reflectApply(_nativePromiseThen, ensureSession(false), [() => true])),
+      detectCdpActive: () => detectCdpActive(true),
+      guardHash: () => computeRuntimeGuardHash(true),
+      version: VERSION,
+    });
+    try {
+      _defData(window, "ProxySnare", psApi, false, false, true);
+    } catch {}`}
   }/*__PS_GUARD_MAIN_END__*/
   __psGuardMain(INITIAL_BOOT_INLINE);
 })();

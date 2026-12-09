@@ -4,3 +4,5 @@ export * from "./middleware.js";
 export * from "./browser-guard.js";
 export * from "./unified.js";
 export * from "./nl.js";
+export * from "./rate-limit.js";
+export * from "./polymorphic.js";

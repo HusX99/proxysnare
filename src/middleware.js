@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
@@ -220,7 +221,7 @@ function readRequestBody(req, maxBytes = 1024 * 1024, timeoutMs = 15_000) {
   });
 }
 
-function sendJson(res, status, obj, extraHeaders = {}, isHead = false, req = null) {
+function sendJsonRaw(res, status, obj, extraHeaders = {}, isHead = false, req = null) {
   if (res.headersSent || res.writableEnded) return;
   const closeUnread =
     status >= 400 &&
@@ -240,6 +241,8 @@ function sendJson(res, status, obj, extraHeaders = {}, isHead = false, req = nul
   if (isHead) res.end();
   else res.end(payload);
 }
+
+const sendJson = sendJsonRaw;
 
 function validateHandshakeClientHeaders(
   req,
@@ -394,6 +397,28 @@ function createProxySnareMiddleware(options = {}) {
   const bootRoutePath = `${basePath}/boot`;
   const handshakeRoutePath = `${basePath}/handshake`;
   const exposeDebugHeaders = options.exposeDebugHeaders !== false;
+  const silentReject = Boolean(options.silentReject);
+  const sendJson = silentReject
+    ? (res, status, obj, extraHeaders = {}, isHead = false, req = null) => {
+        if (status >= 400) {
+          if (res.headersSent || res.writableEnded) return;
+          const closeUnread =
+            req &&
+            (req.httpVersionMajor === undefined || req.httpVersionMajor < 2) &&
+            !req.complete &&
+            !req.readableEnded &&
+            hasRequestBodyHeader(req.headers);
+          res.writeHead(status === 404 ? 404 : 403, {
+            "Cache-Control": "no-store",
+            "Content-Length": 0,
+            ...(closeUnread ? { Connection: "close" } : {}),
+          });
+          res.end();
+          return;
+        }
+        return sendJsonRaw(res, status, obj, extraHeaders, isHead, req);
+      }
+    : sendJsonRaw;
   const verifyBrowserIntegrity =
     typeof options.verifyBrowserIntegrity === "function" ? options.verifyBrowserIntegrity : null;
   const requireVeilBreak =
@@ -404,6 +429,16 @@ function createProxySnareMiddleware(options = {}) {
   const disableBootEndpoint = Boolean(options.disableBootEndpoint);
   const enforceScriptFetchDest = Boolean(options.enforceScriptFetchDest);
   const disallowIframeBoot = Boolean(options.disallowIframeBoot);
+  const requireScriptReferer = Boolean(options.requireScriptReferer);
+  const requireScriptSecChUa = Boolean(options.requireScriptSecChUa);
+  const scriptPathsSet = new Set(
+    Array.isArray(options.scriptPaths)
+      ? options.scriptPaths.map((p) => normalizePathname(String(p || ""))).filter(Boolean)
+      : []
+  );
+  const honeytrapPrefixes = Array.isArray(options.honeytrapPrefixes)
+    ? options.honeytrapPrefixes.map((p) => String(p || "").replace(/\/+$/, "") + "/")
+    : [];
   const bodyReadTimeoutMs = Number.isFinite(options.bodyReadTimeoutMs) && options.bodyReadTimeoutMs > 0 ? options.bodyReadTimeoutMs : 15_000;
   const parseReqBody = options.parseReqBody !== false;
   const extStore = options.store && typeof options.store.get === "function" && typeof options.store.set === "function" ? options.store : null;
@@ -1564,7 +1599,7 @@ function createProxySnareMiddleware(options = {}) {
     options.collectConsoleEvalTelemetry !== undefined
       ? Boolean(options.collectConsoleEvalTelemetry)
       : (engine.blockConsoleEval || !engine.allowDevTools || engine.mode === "monitor");
-  const staticGuardJs = buildBrowserGuardScript({
+  const rawStaticGuardJs = buildBrowserGuardScript({
     basePath,
     mode: engine.mode,
     protectedRules: clientRules,
@@ -1586,8 +1621,13 @@ function createProxySnareMiddleware(options = {}) {
     mangleSeed: engine.mangleSeed,
     embeddedVeilBreakScript: embeddedVbSrc,
   });
+  const { guardHash: expectedGuardHash } = computeGuardIntegrity(rawStaticGuardJs);
+  const staticGuardJs = engine.stealthMode
+    ? rawStaticGuardJs.replace("/*__PS_GUARD_MAIN_START__*/", "").replace("/*__PS_GUARD_MAIN_END__*/", "")
+    : rawStaticGuardJs;
   const staticGuardBuf = Buffer.from(staticGuardJs, "utf8");
-  const { sri: guardSri, version: guardVersion, guardHash: expectedGuardHash } = computeGuardIntegrity(staticGuardJs);
+  const guardSri = `sha384-${crypto.createHash("sha384").update(staticGuardBuf).digest("base64")}`;
+  const guardVersion = crypto.createHash("sha256").update(staticGuardBuf).digest("hex").slice(0, 12);
   const guardVerQueryRe = new RegExp(`(?:^|&)v=${guardVersion}(?:&|$)`);
   let staticGuardBr = null;
   let staticGuardGz = null;
@@ -1745,18 +1785,66 @@ function createProxySnareMiddleware(options = {}) {
       return _trustCache;
     };
 
+    const checkScriptAssetGate = (reqObj, targetPath, { fromTrustedProxy, expressTrustsProxy, remoteInTrustedProxies }) => {
+      const ip = engine.extractClientIp(reqObj, expressTrustsProxy, remoteInTrustedProxies);
+      const ua = String(reqObj.headers["user-agent"] || "");
+      if (engine.mode !== "off" && engine.mode !== "monitor" && engine.isQuarantined({ ip, userAgent: ua })) {
+        return { ok: false, status: 403, error: "REPEATER_OR_PROXY_BLOCKED" };
+      }
+      const hdrCheck = validateHandshakeClientHeaders(reqObj, engine.mode, {
+        requireScriptDest: true,
+        fromTrustedProxy,
+        blockAiCrawlers: engine.blockAiCrawlers,
+      });
+      if (!hdrCheck.ok) {
+        const sfdHdr = String(reqObj.headers["sec-fetch-dest"] || "").trim().toLowerCase();
+        // Browser extensions (e.g. Wappalyzer MV3 service worker) legitimately send Sec-Fetch-Dest: empty
+        // with Sec-Fetch-Site: none|same-origin; block them 403 (no-store) WITHOUT penalizing the user's browser!
+        const isExtensionSubFetch =
+          sfdHdr === "empty" &&
+          (hdrCheck.error === "SCRIPT_FETCH_DEST_REQUIRED" || hdrCheck.error === "FETCH_METADATA_REQUIRED");
+        if (!isExtensionSubFetch) {
+          engine.recordProbeViolation({ ip, userAgent: ua, path: targetPath, reason: hdrCheck.error });
+        }
+        return hdrCheck;
+      }
+      if (requireScriptReferer) {
+        const ref = String(reqObj.headers["referer"] || "").trim();
+        let refHost = "";
+        if (ref && /^https?:\/\/[^/\\]/i.test(ref)) {
+          try {
+            const ru = new URL(ref);
+            if ((ru.protocol === "http:" || ru.protocol === "https:") && !ru.username && !ru.password) {
+              refHost = normalizeHostDefaultPort(ru.host, ru.protocol);
+            }
+          } catch {}
+        }
+        const normHost = normalizeHostDefaultPort(String(reqObj.headers["host"] || "").trim().toLowerCase());
+        const xfh = fromTrustedProxy
+          ? normalizeHostDefaultPort(String(reqObj.headers["x-forwarded-host"] || "").split(",", 1)[0] || "")
+          : "";
+        if (!refHost || ((!normHost || refHost !== normHost) && (!xfh || refHost !== xfh))) {
+          engine.recordProbeViolation({ ip, userAgent: ua, path: targetPath, reason: "SCRIPT_REFERER_REQUIRED" });
+          return { ok: false, status: 403, error: "SCRIPT_REFERER_REQUIRED" };
+        }
+      }
+      if (requireScriptSecChUa) {
+        const isHttps = Boolean(reqObj.socket?.encrypted) || String(reqObj.headers["x-forwarded-proto"] || "").toLowerCase().startsWith("https");
+        if (isHttps && parseBrowserMajorChrome(ua) >= 90 && !String(reqObj.headers["sec-ch-ua"] || "").trim()) {
+          engine.recordProbeViolation({ ip, userAgent: ua, path: targetPath, reason: "SCRIPT_SEC_CH_UA_REQUIRED" });
+          return { ok: false, status: 403, error: "SCRIPT_SEC_CH_UA_REQUIRED" };
+        }
+      }
+      return { ok: true };
+    };
+
     if ((req.method === "GET" || req.method === "HEAD") && pathname === guardRoutePath) {
       const isHead = req.method === "HEAD";
       if (useStaticSri || engine.mode === "off") {
         if (enforceScriptFetchDest && engine.mode !== "off") {
-          const { fromTrustedProxy } = getTrustInfo();
-          const hdrCheck = validateHandshakeClientHeaders(req, engine.mode, {
-            requireScriptDest: true,
-            fromTrustedProxy,
-            blockAiCrawlers: engine.blockAiCrawlers,
-          });
-          if (!hdrCheck.ok) {
-            sendJson(res, hdrCheck.status, { ok: false, error: hdrCheck.error }, {}, isHead, req);
+          const gate = checkScriptAssetGate(req, guardRoutePath, getTrustInfo());
+          if (!gate.ok) {
+            sendJson(res, gate.status, { ok: false, error: gate.error }, { "Cache-Control": "no-store", Vary: "Accept-Encoding, Sec-Fetch-Dest" }, isHead, req);
             return true;
           }
         }
@@ -1830,12 +1918,22 @@ function createProxySnareMiddleware(options = {}) {
     }
 
     if ((req.method === "GET" || req.method === "HEAD") && pathname === healthRoutePath) {
+      if (engine.stealthMode && engine.mode !== "off" && engine.mode !== "monitor") {
+        const { expressTrustsProxy, remoteInTrustedProxies } = getTrustInfo();
+        const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+        engine.recordProbeViolation({ ip, userAgent: req.headers["user-agent"] || "", path: pathname, reason: "HONEYTRAP_HEALTH", hard: true });
+        sendJson(res, 404, { ok: false, error: "NOT_FOUND" }, {}, req.method === "HEAD", req);
+        return true;
+      }
       sendJson(res, 200, { ok: true, mode: engine.mode }, {}, req.method === "HEAD");
       return true;
     }
 
     if (req.method === "GET" && pathname === bootRoutePath) {
       if (disableBootEndpoint) {
+        const { expressTrustsProxy, remoteInTrustedProxies } = getTrustInfo();
+        const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+        engine.recordProbeViolation({ ip, userAgent: req.headers["user-agent"] || "", path: bootRoutePath, reason: "DISABLED_BOOT_PROBE", hard: true });
         sendJson(res, 404, { ok: false, error: "NOT_FOUND" }, {}, false, req);
         return true;
       }
@@ -1876,6 +1974,8 @@ function createProxySnareMiddleware(options = {}) {
         blockAiCrawlers: engine.blockAiCrawlers,
       });
       if (!hdrCheck.ok) {
+        const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+        engine.recordProbeViolation({ ip, userAgent: req.headers["user-agent"] || "", path: handshakeRoutePath, reason: hdrCheck.error });
         sendJson(res, hdrCheck.status, { ok: false, error: hdrCheck.error }, {}, false, req);
         return true;
       }
@@ -2033,7 +2133,15 @@ function createProxySnareMiddleware(options = {}) {
             vbReasons.includes("BROWSER_WITNESS_MISMATCH") ||
             vbReasons.includes("BROWSER_PROOF_DIGEST_MISMATCH") ||
             vbReasons.includes("BROWSER_PROOF_INVALID") ||
-            vbReasons.includes("CDP_ACTIVE_DENIED");
+            vbReasons.includes("CDP_ACTIVE_DENIED") ||
+            vbReasons.includes("CDP_RUNTIME_ENABLE") ||
+            vbReasons.includes("HEADLESS_SOFTWARE_WEBGL") ||
+            vbReasons.includes("NATIVE_FUNCTION_TAMPERED") ||
+            vbReasons.includes("WORKER_REALM_CONTRADICTION") ||
+            vbReasons.includes("VIEWPORT_GEOMETRY_IMPOSSIBILITY") ||
+            vbReasons.includes("AUTOMATION_GLOBAL_ARTIFACT") ||
+            vbReasons.includes("WEBDRIVER_FLAG") ||
+            vbReasons.includes("WEBDRIVER_GETTER_SPOOFED");
           engine.recordHandshakeViolation({ ip, userAgent: ua, hard: hardVb });
           const errPayload = exposeDebugHeaders
             ? { ok: false, error: "BROWSER_INTEGRITY_FAILED", reasons: vbReasons }
@@ -2167,8 +2275,43 @@ function createProxySnareMiddleware(options = {}) {
           throw persistErr;
         }
       }
+      if (engine.rateLimiter) {
+        engine.rateLimiter.recordSuccess({ ip, userAgent: ua });
+      }
       sendJson(res, 200, { ok: true, ...sess }, { "Vary": "Origin, User-Agent" });
       return true;
+    }
+
+    // Honeytrap & unknown internal shield route probes (counts directly against progressive trial rate limiter!)
+    if (engine.mode !== "off" && engine.mode !== "monitor") {
+      const isUnknownControl = pathname.startsWith(`${basePath}/`) && pathname !== guardRoutePath && pathname !== handshakeRoutePath && pathname !== bootRoutePath && pathname !== healthRoutePath;
+      const isStealthHoneytrap =
+        engine.stealthMode &&
+        (isUnknownControl ||
+          (basePath !== "/__proxysnare" && pathname.startsWith("/__proxysnare/")) ||
+          pathname.startsWith("/__veilbreak/") ||
+          honeytrapPrefixes.some((pfx) => pathname.startsWith(pfx)));
+      if (isStealthHoneytrap) {
+        const { expressTrustsProxy, remoteInTrustedProxies } = getTrustInfo();
+        const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+        engine.recordProbeViolation({ ip, userAgent: req.headers["user-agent"] || "", path: pathname, reason: "HONEYTRAP_PROBE", hard: true });
+        sendJson(res, 404, { ok: false, error: "NOT_FOUND" }, { "Cache-Control": "no-store" }, req.method === "HEAD", req);
+        return true;
+      }
+      if (scriptPathsSet.size > 0 && scriptPathsSet.has(pathname)) {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          const { expressTrustsProxy, remoteInTrustedProxies } = getTrustInfo();
+          const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
+          engine.recordProbeViolation({ ip, userAgent: req.headers["user-agent"] || "", path: pathname, reason: "SCRIPT_BAD_METHOD" });
+          sendJson(res, 403, { ok: false, error: "SCRIPT_FETCH_DEST_REQUIRED" }, { "Cache-Control": "no-store" }, false, req);
+          return true;
+        }
+        const gate = checkScriptAssetGate(req, pathname, getTrustInfo());
+        if (!gate.ok) {
+          sendJson(res, gate.status, { ok: false, error: gate.error }, { "Cache-Control": "no-store", Vary: "Accept-Encoding, Sec-Fetch-Dest" }, req.method === "HEAD", req);
+          return true;
+        }
+      }
     }
 
     if (engine.mode === "off") {
@@ -2766,6 +2909,14 @@ function createProxySnareMiddleware(options = {}) {
     }
 
     if (verdict.blocked) {
+      if (engine.mode !== "off" && engine.mode !== "monitor" && engine.rateLimiter && isProtected) {
+        engine.recordHandshakeViolation({
+          ip: getClientIpLazy(),
+          userAgent: req.headers["user-agent"] || "",
+          hard: verdict.score >= 8,
+          reason: "PROTECTED_ROUTE_BLOCKED",
+        });
+      }
       const extra = { "X-PS-Denied": "1" };
       if (verdict.rehandshakeRecommended) extra["X-PS-Rehandshake"] = "1";
       if (verdict.redirectGetHint) extra["X-PS-Redirect-Get"] = "1";
@@ -3202,6 +3353,28 @@ function createProxySnareServer(options = {}) {
   }
   const basePath = String(options.basePath || "/__proxysnare").replace(/\/+$/, "") || "/__proxysnare";
   const exposeDebugHeaders = options.exposeDebugHeaders !== false;
+  const silentReject = Boolean(options.silentReject);
+  const sendJson = silentReject
+    ? (res, status, obj, extraHeaders = {}, isHead = false, req = null) => {
+        if (status >= 400) {
+          if (res.headersSent || res.writableEnded) return;
+          const closeUnread =
+            req &&
+            (req.httpVersionMajor === undefined || req.httpVersionMajor < 2) &&
+            !req.complete &&
+            !req.readableEnded &&
+            hasRequestBodyHeader(req.headers);
+          res.writeHead(status === 404 ? 404 : 403, {
+            "Cache-Control": "no-store",
+            "Content-Length": 0,
+            ...(closeUnread ? { Connection: "close" } : {}),
+          });
+          res.end();
+          return;
+        }
+        return sendJsonRaw(res, status, obj, extraHeaders, isHead, req);
+      }
+    : sendJsonRaw;
   const maxHtmlBytes = Number.isFinite(options.maxHtmlBytes) && options.maxHtmlBytes > 0 ? options.maxHtmlBytes : 5 * 1024 * 1024;
   const upstreamTimeoutMs = Number.isFinite(options.upstreamTimeoutMs) && options.upstreamTimeoutMs > 0 ? options.upstreamTimeoutMs : 30_000;
   const middleware = createProxySnareMiddleware({ ...options, basePath, exposeDebugHeaders, _reverseProxy: true });
@@ -3660,6 +3833,9 @@ function createProxySnareServer(options = {}) {
       });
     },
     close() {
+      if (middleware.engine && middleware.engine.rateLimiter && typeof middleware.engine.rateLimiter.flush === "function") {
+        try { middleware.engine.rateLimiter.flush(); } catch {}
+      }
       return new Promise((resolve) => {
         if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
         server.close(() => resolve());

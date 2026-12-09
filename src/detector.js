@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const path = require("node:path");
 const { normalizeMode, resolvePreset } = require("./presets.js");
+const { createTrialRateLimiter } = require("./rate-limit.js");
 
 const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 
@@ -959,10 +960,24 @@ function createProxySnareEngine(options = {}) {
   const allowDevTools = preset.allowDevTools;
   const blockAutomationOnAllRoutes = Boolean(options.blockAutomationOnAllRoutes);
   const stealthMode = Boolean(options.stealthMode);
-  const violationQuarantine = Boolean(options.violationQuarantine);
+  const violationQuarantine = Boolean(options.violationQuarantine || options.trialRateLimit || options.rateLimiter || options.hardness);
+  const hasHardness = Boolean(options.hardness || (options.trialRateLimit && typeof options.trialRateLimit === "object" && options.trialRateLimit.hardness));
   const quarantineTtlMs = positiveFinite(options.quarantineTtlMs, 15 * 60_000, "quarantineTtlMs");
   const quarantineWindowMs = positiveFinite(options.quarantineWindowMs, 10 * 60_000, "quarantineWindowMs");
   const quarantineIpHardThreshold = nonNegativeInt(options.quarantineIpHardThreshold, 5, "quarantineIpHardThreshold", 100);
+  const maxRequestsPerSession = nonNegativeInt(options.maxRequestsPerSession, 0, "maxRequestsPerSession", 1_000_000);
+  const rateLimiter =
+    options.rateLimiter && typeof options.rateLimiter.check === "function" && typeof options.rateLimiter.recordFailure === "function"
+      ? options.rateLimiter
+      : violationQuarantine
+        ? createTrialRateLimiter({
+            ...(options.hardness ? { hardness: options.hardness } : {}),
+            ...(!hasHardness || options.quarantineWindowMs !== undefined ? { windowMs: quarantineWindowMs } : {}),
+            ...(!hasHardness || options.quarantineIpHardThreshold !== undefined ? { ipHardThreshold: quarantineIpHardThreshold } : {}),
+            ...(!hasHardness || options.quarantineTtlMs !== undefined ? { baseLockoutMs: quarantineTtlMs } : {}),
+            ...(options.trialRateLimit && typeof options.trialRateLimit === "object" ? options.trialRateLimit : {}),
+          })
+        : null;
   const powPrefix = stealthMode ? hmacSha256Hex(secret, "PS_TAG_POW_V1").slice(0, 16) : "PS_POW_V2";
   const hkdfPrefix = stealthMode ? hmacSha256Hex(secret, "PS_TAG_HKDF_V1").slice(0, 16) : "PS_ECDH_V2";
   const signPrefix = stealthMode ? hmacSha256Hex(secret, "PS_TAG_SIGN_V1").slice(0, 16) : "PS2";
@@ -1079,76 +1094,21 @@ function createProxySnareEngine(options = {}) {
     return checkSlidingRate(htmlBootRates, ip, maxHandshakesPerMin, now);
   }
 
-  // Bounded (ip, uaHash) and IP-wide handshake violation strike & quarantine store
-  const uaStrikes = new Map();
-  const uaQuarantine = new Map();
-  const ipHardStrikes = new Map();
-  const ipQuarantine = new Map();
-  const MAX_QUARANTINE_ENTRIES = 20_000;
-
-  function pruneMapByExp(map, now, cap = MAX_QUARANTINE_ENTRIES) {
-    if (map.size < cap) return;
-    for (const [k, v] of map) {
-      const exp = typeof v === "number" ? v : (v && typeof v.exp === "number" ? v.exp : 0);
-      if (exp <= now) map.delete(k);
-      else break;
-    }
-    if (map.size >= cap) {
-      const drop = map.size - Math.floor(cap * 0.85);
-      let n = 0;
-      for (const k of map.keys()) {
-        map.delete(k);
-        if (++n >= drop) break;
-      }
-    }
-  }
-
   function isQuarantined({ ip = "127.0.0.1", userAgent = "" } = {}, now = Date.now()) {
-    if (!violationQuarantine) return false;
-    const normIp = normalizeIp(ip);
-    const ipExp = ipQuarantine.get(normIp);
-    if (ipExp && ipExp > now) return true;
-    if (ipExp) ipQuarantine.delete(normIp);
-    const uaKey = `${normIp}|${sha256Hex(userAgent || "").slice(0, 24)}`;
-    const uaExp = uaQuarantine.get(uaKey);
-    if (uaExp && uaExp > now) return true;
-    if (uaExp) uaQuarantine.delete(uaKey);
-    return false;
+    if (!rateLimiter) return false;
+    return rateLimiter.check({ ip, userAgent, now }).blocked;
   }
 
-  function recordHandshakeViolation({ ip = "127.0.0.1", userAgent = "", hard = false } = {}, now = Date.now()) {
-    if (!violationQuarantine) return { quarantined: false };
-    const normIp = normalizeIp(ip);
-    const uaKey = `${normIp}|${sha256Hex(userAgent || "").slice(0, 24)}`;
-    pruneMapByExp(uaStrikes, now);
-    pruneMapByExp(uaQuarantine, now);
-    pruneMapByExp(ipHardStrikes, now);
-    pruneMapByExp(ipQuarantine, now);
+  function recordHandshakeViolation({ ip = "127.0.0.1", userAgent = "", hard = false, weight, reason = "HANDSHAKE_FAILED" } = {}, now = Date.now()) {
+    if (!rateLimiter) return { quarantined: false };
+    const r = rateLimiter.recordFailure({ ip, userAgent, hard, weight, reason, now });
+    return { quarantined: r.blocked, uaCount: r.uaStrikes, ipCount: r.ipStrikes, scope: r.scope, tier: r.tier, retryAfterMs: r.retryAfterMs };
+  }
 
-    const prevUa = uaStrikes.get(uaKey);
-    const uaCount = (prevUa && prevUa.exp > now ? prevUa.count : 0) + (hard ? 2 : 1);
-    uaStrikes.delete(uaKey);
-    uaStrikes.set(uaKey, { count: uaCount, exp: now + quarantineWindowMs });
-
-    let quarantined = false;
-    if (uaCount >= 2) {
-      uaQuarantine.delete(uaKey);
-      uaQuarantine.set(uaKey, now + quarantineTtlMs);
-      quarantined = true;
-    }
-
-    if (hard && quarantineIpHardThreshold > 0) {
-      const prevIp = ipHardStrikes.get(normIp);
-      const ipCount = (prevIp && prevIp.exp > now ? prevIp.count : 0) + 1;
-      ipHardStrikes.delete(normIp);
-      ipHardStrikes.set(normIp, { count: ipCount, exp: now + quarantineWindowMs });
-      if (ipCount >= quarantineIpHardThreshold) {
-        ipQuarantine.delete(normIp);
-        ipQuarantine.set(normIp, now + quarantineTtlMs);
-        quarantined = true;
-      }
-    }
-    return { quarantined, uaCount };
+  function recordProbeViolation({ ip = "127.0.0.1", userAgent = "", path = "", reason = "PROBE_DETECTED", hard = false } = {}, now = Date.now()) {
+    if (!rateLimiter) return { quarantined: false };
+    const r = rateLimiter.recordProbe({ ip, userAgent, path, reason, hard, now });
+    return { quarantined: r.blocked, uaCount: r.uaStrikes, ipCount: r.ipStrikes, scope: r.scope, tier: r.tier, retryAfterMs: r.retryAfterMs };
   }
 
   function mintCanary() {
@@ -1181,8 +1141,9 @@ function createProxySnareEngine(options = {}) {
     const normIp = normalizeIp(ip);
     const uaHash = sha256Hex(userAgent || "");
     const exp = now + bootTokenTtlMs;
+    const effDifficulty = rateLimiter ? rateLimiter.computePowBits(handshakePowBits, { ip: normIp, userAgent, now }) : handshakePowBits;
     const sealed = Buffer.from(
-      JSON.stringify({ c: challenge, d: handshakePowBits, e: exp, i: normIp, u: uaHash }),
+      JSON.stringify({ c: challenge, d: effDifficulty, e: exp, i: normIp, u: uaHash }),
       "utf8"
     ).toString("base64url");
     const mac = hmacSha256Hex(
@@ -1193,7 +1154,7 @@ function createProxySnareEngine(options = {}) {
     return {
       bootToken,
       challenge,
-      difficulty: handshakePowBits,
+      difficulty: effDifficulty,
       exp,
     };
   }
@@ -1973,28 +1934,52 @@ function createProxySnareEngine(options = {}) {
             seq > sess.lastSeq &&
             canaryOk;
           if (validAdvance && (score < threshold || mode === "monitor")) {
-            nextCanary = mintCanary();
-            canaryAck = `${sess.sessionId.slice(0, 8)}:${seq}`;
-            if (deferSessionAdvance) {
-              pendingAdvance = {
-                sessionId: sess.sessionId,
-                keyB64: sess.keyBuf.toString("base64"),
-                lastSeq: seq,
-                canary: nextCanary,
-                ua: typeof sess.ua === "string" ? sess.ua : undefined,
-                uaHash: sess.uaHash,
-                ip: sess.ip,
-                origin: sess.origin,
-                exp: sess.exp,
-                ...(sess.journalSteps ? { journalSteps: sess.journalSteps } : {}),
-              };
-              Object.defineProperty(pendingAdvance, "_expectedPrev", {
-                value: { lastSeq: sess.lastSeq, canary: sess.canary, journalSteps: sess.journalSteps || 0 },
-                enumerable: false,
-              });
+            const burnSession = maxRequestsPerSession > 0 && seq >= maxRequestsPerSession;
+            if (burnSession) {
+              if (!deferSessionAdvance) {
+                deleteSessionRecord(sess.sessionId);
+              } else {
+                pendingAdvance = {
+                  sessionId: sess.sessionId,
+                  keyB64: sess.keyBuf.toString("base64"),
+                  lastSeq: seq,
+                  canary: "",
+                  ua: typeof sess.ua === "string" ? sess.ua : undefined,
+                  uaHash: sess.uaHash,
+                  ip: sess.ip,
+                  origin: sess.origin,
+                  exp: 0,
+                  journalExhausted: true,
+                };
+                Object.defineProperty(pendingAdvance, "_expectedPrev", {
+                  value: { lastSeq: sess.lastSeq, canary: sess.canary, journalSteps: sess.journalSteps || 0 },
+                  enumerable: false,
+                });
+              }
             } else {
-              sess.lastSeq = seq;
-              sess.canary = nextCanary;
+              nextCanary = mintCanary();
+              canaryAck = `${sess.sessionId.slice(0, 8)}:${seq}`;
+              if (deferSessionAdvance) {
+                pendingAdvance = {
+                  sessionId: sess.sessionId,
+                  keyB64: sess.keyBuf.toString("base64"),
+                  lastSeq: seq,
+                  canary: nextCanary,
+                  ua: typeof sess.ua === "string" ? sess.ua : undefined,
+                  uaHash: sess.uaHash,
+                  ip: sess.ip,
+                  origin: sess.origin,
+                  exp: sess.exp,
+                  ...(sess.journalSteps ? { journalSteps: sess.journalSteps } : {}),
+                };
+                Object.defineProperty(pendingAdvance, "_expectedPrev", {
+                  value: { lastSeq: sess.lastSeq, canary: sess.canary, journalSteps: sess.journalSteps || 0 },
+                  enumerable: false,
+                });
+              } else {
+                sess.lastSeq = seq;
+                sess.canary = nextCanary;
+              }
             }
           }
         }
@@ -2122,6 +2107,8 @@ function createProxySnareEngine(options = {}) {
     blockAutomationOnAllRoutes,
     stealthMode,
     violationQuarantine,
+    maxRequestsPerSession,
+    rateLimiter,
     powPrefix,
     hkdfPrefix,
     signPrefix,
@@ -2157,6 +2144,7 @@ function createProxySnareEngine(options = {}) {
     allowHtmlBoot,
     isQuarantined,
     recordHandshakeViolation,
+    recordProbeViolation,
     issueBootChallenge,
     consumeBootChallenge,
     issueSession,

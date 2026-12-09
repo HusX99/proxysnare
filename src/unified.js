@@ -67,6 +67,8 @@ function initUnifiedParts(options = {}) {
     ...(options.blockAiCrawlers !== undefined ? { blockAiCrawlers: options.blockAiCrawlers } : {}),
     ...(options.antiCdp !== undefined ? { antiCdp: options.antiCdp } : {}),
     ...(vbAllowDevTools !== undefined ? { allowDevTools: vbAllowDevTools } : {}),
+    ...(options.blockSoftwareWebgl !== undefined ? { blockSoftwareWebgl: Boolean(options.blockSoftwareWebgl) } : {}),
+    ...(options.silentReject !== undefined ? { silentReject: Boolean(options.silentReject) } : {}),
     ...(options.autoBlockPage !== undefined ? { autoBlockPage: options.autoBlockPage } : {}),
     ...(options.sri !== undefined ? { sri: options.sri } : {}),
     unified: true,
@@ -81,10 +83,11 @@ function initUnifiedParts(options = {}) {
     ...(options.onVeilBreakDetect !== undefined ? { onDetect: options.onVeilBreakDetect } : {}),
   });
 
-  const vbControlPaths = new Set([
-    `${vbBasePath}/gate.js`,
-    `${vbBasePath}/health`,
-  ]);
+  const vbControlPaths = new Set();
+  if (!stealthMode || enableTickets || enablePlayground) {
+    vbControlPaths.add(`${vbBasePath}/gate.js`);
+    vbControlPaths.add(`${vbBasePath}/health`);
+  }
   if (enableTickets) {
     vbControlPaths.add(`${vbBasePath}/ticket`);
   }
@@ -119,6 +122,7 @@ function initUnifiedParts(options = {}) {
               autoBlockPage: vbMiddleware.preset.autoBlockPage,
               antiCdp: vbMiddleware.preset.antiCdp,
               allowDevTools: vbMiddleware.preset.allowDevTools,
+              blockSoftwareWebgl: Boolean(options.blockSoftwareWebgl || (options.veilbreakOptions && options.veilbreakOptions.blockSoftwareWebgl) || vbMiddleware.mode === "paranoid"),
               sri: vbMiddleware.preset.sri,
               unified: true,
               embedded: true,
@@ -132,8 +136,16 @@ function initUnifiedParts(options = {}) {
           : vbMiddleware.gateJs)
       : "";
 
+  const extraHoneytraps =
+    stealthMode && !enableTickets && !enablePlayground
+      ? [
+          ...(Array.isArray(options.honeytrapPrefixes) ? options.honeytrapPrefixes : []),
+          `${vbBasePath}/`,
+        ]
+      : options.honeytrapPrefixes;
   const sharedPsOptions = {
     ...options,
+    ...(extraHoneytraps !== undefined ? { honeytrapPrefixes: extraHoneytraps } : {}),
     mode,
     basePath: psBasePath,
     protectedPaths,
@@ -235,6 +247,7 @@ function createUnifiedMiddleware(options = {}) {
   }
 
   handle.engine = psMiddleware.engine;
+  handle.rateLimiter = psMiddleware.engine.rateLimiter;
   handle.proxysnare = psMiddleware;
   handle.veilbreak = vbMiddleware;
   handle.mode = psMiddleware.engine.mode;
@@ -281,6 +294,7 @@ function createUnifiedShield(options = {}) {
 
   const out = {
     ...shield,
+    rateLimiter: shield.engine.rateLimiter,
     veilbreak: vbMiddleware,
     mode: shield.engine.mode,
   };

@@ -33,6 +33,14 @@
       "types": "./src/nl.d.ts",
       "default": "./src/nl.js"
     },
+    "./rate-limit": {
+      "types": "./src/rate-limit.d.ts",
+      "default": "./src/rate-limit.js"
+    },
+    "./polymorphic": {
+      "types": "./src/polymorphic.d.ts",
+      "default": "./src/polymorphic.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

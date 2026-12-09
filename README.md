@@ -40,7 +40,8 @@
 - **Static SRI + Full-Closure `guardHash` + Cross-Realm Native Integrity**: Serves immutable content-hashed `/__proxysnare/guard.js?v=<hash12>` with `sha384` SRI (`Cache-Control: public, max-age=31536000, immutable, no-transform`) and verifies a runtime `guardHash` over the entire `__psGuardMain` closure (`SERVER_ECDSA_PUB`, config flags, intrinsic capture, CDP/console-eval, handshake, fetch/XHR wrappers) plus cross-realm native `SubtleCrypto`, `Promise`, iterator, and load-time I/O checks at `/handshake` — while staying 0-FP on Angular `zone.js` (`ZoneAwarePromise`/`ZoneAwareError`) and post-load RUM/CMP wrappers.
 - **Signed Provenance (`PS2|` `X-PS-Ctx`), Active CDP Fingerprinting & DevTools Console Detection**: Signs `(ce, cdp, ug, ga, ik)` inside the per-request HMAC using monotonic clocks and captured intrinsics — detecting DevTools Console / CDP `Runtime.evaluate` `fetch()` calls, active CDP sessions, and (in `paranoid` mode) non-gesture mutations while keeping `balanced`, `strict + allowDevTools: true`, and `strict + blockCdpActive: false` cleanly configurable with zero false positives for human developers, mobile roaming, and screen readers.
 - **Firecrawl & AI-Crawler Defense + 1-Line Unified ProxySnare + VeilBreak Shield (`proxysnare/unified`)**: Blocks `Firecrawl`, `Apify`, `Browserless`, `Stagehand`, `GPTBot`, `ClaudeBot`, `x-firecrawl-*`, etc. by default (`blockAiCrawlers: false` to opt out). `createUnifiedShield()` / `createUnifiedMiddleware()` serves ONE SRI-pinned combined bundle embedding VeilBreak inside ProxySnare's private lexical closure (unreachable from `window` / `Symbol.for` / `MutationObserver`) with zero extra per-request ticket round trips.
-- **Modular Subpath Exports, Bundled `.d.ts`, Replayable Express/Raw-Node Streams & Natural-Language CLI**: Import `proxysnare/presets`, `proxysnare/detector`, `proxysnare/middleware`, `proxysnare/browser-guard`, `proxysnare/unified`, or `proxysnare/nl` with TypeScript declarations; compatible with `express.json()`, `express.urlencoded({ extended: true })`, `express.raw()`, `multer`, `busboy`, `app.set("trust proxy", ...)`, and raw `http.createServer`.
+- **Modular Subpath Exports, Bundled `.d.ts`, Replayable Express/Raw-Node Streams & Natural-Language CLI**: Import `proxysnare/presets`, `proxysnare/detector`, `proxysnare/middleware`, `proxysnare/browser-guard`, `proxysnare/unified`, `proxysnare/rate-limit`, `proxysnare/polymorphic`, or `proxysnare/nl` with TypeScript declarations; compatible with `express.json()`, `express.urlencoded({ extended: true })`, `express.raw()`, `multer`, `busboy`, `app.set("trust proxy", ...)`, and raw `http.createServer`.
+- **100% Server-Side Blind Telemetry Judge (`proxysnare/polymorphic`) & Persistent Hard IP/Subnet Penalties (`proxysnare/rate-limit`)**: Keep all scoring, physics thresholds, GPU/CDP regexes, and pass/fail calculation strictly server-side (`evaluateBlindTelemetry`) while the browser executes a polymorphic, Worker-sealed dumb telemetry collector (HMAC & telemetry encryption keys live strictly inside a Dedicated Web Worker alongside a parallel wall-clock + CPU-contention monitor that catches CDP `Debugger.setBreakpoint` pauses and SwiftShader spoofing). Pair with 5 parameterized hardness presets (`relaxed` → `fortress`), atomic `0600` disk-persisted IP & `/24` (`/48`) subnet bans, steep repeat-offender escalation (`15m → 2h → 24h → 7d` or `1h → 24h → 7d → 30d`), anti-hammering ban extension, and optional tarpitting.
 
 ---
 
@@ -80,12 +81,14 @@ node bin/proxysnare.js protect \
   --target http://127.0.0.1:3000 \
   --port 8080 \
   --mode strict \
+  --hardness hardened \
+  --ban-file /var/lib/proxysnare/bans.json \
   --paths /api,/auth,/checkout \
   --trust-proxy 127.0.0.1,10.0.0.0/8 \
   --no-debug-headers
 ```
 
-*Secrets can be supplied via `PROXYSNARE_SECRET` or `--secret-file <path>` (preferred over argv flags).*
+*Secrets can be supplied via `PROXYSNARE_SECRET` or `--secret-file <path>` (preferred over argv flags). Fine-tune operator hardness via `--hardness <relaxed|standard|strict|hardened|fortress>`, `--ban-schedule 15m,2h,24h,7d`, `--ip-hard-threshold <n>`, `--subnet-threshold <n>`, and `--tarpit-ms <ms>`.*
 
 ### 4. Unified ProxySnare + VeilBreak Shield (Recommended for Maximum Browser + Anti-Repeater Defense)
 
@@ -205,6 +208,28 @@ Choose the exact availability-vs-security balance for your audience (every knob 
 
 *HTTP operational status codes: `403` (blocked / invalid boot token / guard mismatch / browser integrity failure), `413` (request body exceeds `maxBodyBytes`), `429` (per-IP boot or handshake rate limit exceeded), `503` (session or boot-token capacity limit reached — fails closed rather than evicting active sessions).*
 
+### Parameterized Hardness Profiles & Persistent IP/Subnet Penalties
+
+Operators choose the exact hardness posture via `--hardness <level>`, `SHIELD_HARDNESS=<level>`, or `resolveHardnessProfile(level, overrides)` — every threshold can also be overridden individually:
+
+| Hardness | Base PoW | Escalating IP Ban Schedule | Hard IP Threshold | `/24` & `/48` Subnet Quarantine | Max Pause / Worker Drift | Anti-Hammering Extend | Tarpit |
+| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: |
+| **`relaxed`** | `12 b` | `30s → 2m → 10m` | `3` | Off | `4000 ms / 1500 ms` | Off | `0 ms` |
+| **`standard`** | `14 b` | `2m → 15m → 1h → 6h` | `2` | Off | `2000 ms / 650 ms` | Off | `0 ms` |
+| **`strict`** | `15 b` | `10m → 1h → 6h → 24h` | `1` | `4` offenders | `1100 ms / 320 ms` | `+60 s` | `0 ms` |
+| **`hardened`** *(recommended)* | `16 b` | **`15m → 2h → 24h → 7d`** | **`1`** | **`3` offenders** | **`850 ms / 220 ms`** | **`+120 s`** | `0 ms` |
+| **`fortress`** | `18 b` | **`1h → 24h → 7d → 30d`** | **`1`** | **`2` offenders** | **`550 ms / 140 ms`** | **`+300 s`** | **`650 ms`** |
+
+```js
+const { createTrialRateLimiter, evaluateBlindTelemetry, resolveHardnessProfile } = require("proxysnare");
+
+const profile = resolveHardnessProfile("hardened", { subnetHardThreshold: 2 });
+const limiter = createTrialRateLimiter({
+  hardness: profile.level,
+  persistPath: "/var/lib/proxysnare/bans.json", // atomic 0600 disk store surviving restarts
+});
+```
+
 ### Honest Threat-Model Boundaries (Zero Bias)
 - **What v2.1 Mitigates:**
   - **Bypass 1 (Browser DevTools Console `fetch()`):** Blocked in `strict`/`paranoid` via signed `PS2|` `X-PS-Ctx` stack provenance (using captured monotonic clocks & intrinsics; catches `Error.prepareStackTrace` tampering and `//# sourceURL=` spoofing).
@@ -236,7 +261,7 @@ node benchmarks/run_unbiased_benchmark.js
 - **[Architecture, Signal Weights & Threat Model](docs/architecture-and-threat-model.md)** — Complete `PS_ECDH_V2` handshake spec, signal reference, and honest boundary analysis.
 
 Companion repositories:
-- **[Vibe-Slayer](https://github.com/HusX99/vibe-slayer)** — Zero-dependency Rust + C99 asset, binary, Web Component, and zero-geometry 3D stream protection platform.
+- **[VibeSlayer](https://github.com/HusX99/vibe-slayer)** — Zero-dependency Rust + C99 asset, binary, Web Component, and zero-geometry 3D stream protection platform.
 - **[VeilBreak](https://github.com/HusX99/veilbreak)** — Zero-dependency anti-stealth & multi-engine browser integrity SDK, `<veil-break>` Web Component, and middleware.
 
 ---

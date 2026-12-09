@@ -9005,7 +9005,7 @@ test("33. Pass-22 Audit Regressions: unified 1-shot Reflect.apply getter bypass 
     fetchImpl: makeHs22(),
   });
   const vmOneShotBytes = Buffer.byteLength(vmOneShot.src, "utf8");
-  assert.ok(vmOneShotBytes < 315_000, `Compacted unified guard.js MUST stay compact after full Pass-31 hardening (got ${vmOneShotBytes} UTF-8 bytes)`);
+  assert.ok(vmOneShotBytes < 322_000, `Compacted unified guard.js MUST stay compact after full Pass-31+ hardening (got ${vmOneShotBytes} UTF-8 bytes)`);
   assert.equal(vmOneShot.ctx.ProxySnare.guardHash(), "TAMPERED_GUARD", "1-shot preload Reflect.apply getter MUST fail guardHash()!");
   await assert.rejects(() => vmOneShot.ctx.ProxySnare.ready(), /PROXYSNARE_GUARD_TAMPERED/, "Unified cold boot MUST NOT cache valid guardHash when ProxySnare's _reflectApply was hooked via 1-shot getter!");
 
@@ -32505,11 +32505,12 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
     }
     assert.ok(gOk.body.includes("allow-same-origin"), "Fresh-realm iframe MUST set sandbox='allow-same-origin'");
 
-    // 2) /_s/boot disabled -> 404
+    // 2) /_s/boot disabled -> 404 AND immediately quarantines the probing UA (without hurting clean uaA!)
     const bootRes = await sendReq("/_s/boot", {
-      "User-Agent": uaA, "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+      "User-Agent": "probe-boot-ua", "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
     });
     assert.equal(bootRes.status, 404);
+    assert.equal(shield.engine.isQuarantined({ ip: "127.0.0.1", userAgent: "probe-boot-ua" }), true);
 
     // 3) disallowIframeBoot: iframe navigation gets NO data-ps-boot; document navigation gets data-ps-boot
     const hIframe = await sendReq("/", {
@@ -32563,4 +32564,487 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
     await shield.close();
     origin.close();
   }
+});
+
+test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRequestsPerSession=1, scriptPaths Referer/Sec-CH-UA/Wappalyzer 0-FP, honeytrap IP lockouts & zero telltale guard strings", async () => {
+  const vm = require("node:vm");
+  const { createTrialRateLimiter, computeDynamicPowBits, DEFAULT_LOCKOUT_SCHEDULE_MS } = require("../src/rate-limit.js");
+  const rootMod = require("../src/index.js");
+  const veilbreak = require("../../veilbreak/src/index.js");
+
+  assert.strictEqual(rootMod.createTrialRateLimiter, createTrialRateLimiter);
+  assert.strictEqual(rootMod.computeDynamicPowBits, computeDynamicPowBits);
+  assert.strictEqual(rootMod.DEFAULT_LOCKOUT_SCHEDULE_MS, DEFAULT_LOCKOUT_SCHEDULE_MS);
+  assert.equal(computeDynamicPowBits(14, 2, { stepBits: 2, maxBits: 18 }), 18);
+
+  // 1) Engine maxRequestsPerSession: 1 burns session immediately after first valid request
+  const singleEng = createProxySnareEngine({
+    mode: "strict",
+    secret: "round2-single-use-session-secret-32b!",
+    protectedPaths: ["/__vibeslayer/lease"],
+    maxRequestsPerSession: 1,
+    requireSignedContext: false,
+  });
+  const sess1 = singleEng.issueSession({ ip: "127.0.0.1", userAgent: CHROME_UA });
+  const ts1 = String(Date.now());
+  const proof1 = singleEng.signRequest({
+    sessionKeyHex: sess1.sessionKeyHex,
+    method: "POST",
+    pathWithQuery: "/__vibeslayer/lease",
+    seq: 1,
+    ts: ts1,
+    nonce: "single_nonce_001",
+    canary: sess1.canary,
+    bodyBytes: Buffer.from("{}"),
+  });
+  const ev1 = singleEng.inspectRequest({
+    method: "POST",
+    url: "/__vibeslayer/lease",
+    ip: "127.0.0.1",
+    headers: makeBrowserHeaders({
+      "sec-fetch-site": "same-origin",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "x-ps-session": sess1.sessionId,
+      "x-ps-seq": "1",
+      "x-ps-ts": ts1,
+      "x-ps-nonce": "single_nonce_001",
+      "x-ps-canary": sess1.canary,
+      "x-ps-proof": proof1,
+    }),
+    rawBody: Buffer.from("{}"),
+  });
+  assert.equal(ev1.blocked, false, `First lease request MUST pass (reasons=${JSON.stringify(ev1.reasons)})`);
+  assert.equal(ev1.nextCanary, null, "Burned single-use session MUST NOT rotate nextCanary");
+
+  // Second request on the same session MUST be rejected (session was burned!)
+  const proof2 = singleEng.signRequest({
+    sessionKeyHex: sess1.sessionKeyHex,
+    method: "POST",
+    pathWithQuery: "/__vibeslayer/lease",
+    seq: 2,
+    ts: String(Date.now()),
+    nonce: "single_nonce_002",
+    canary: sess1.canary,
+    bodyBytes: Buffer.from("{}"),
+  });
+  const ev2 = singleEng.inspectRequest({
+    method: "POST",
+    url: "/__vibeslayer/lease",
+    ip: "127.0.0.1",
+    headers: makeBrowserHeaders({
+      "sec-fetch-site": "same-origin",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "x-ps-session": sess1.sessionId,
+      "x-ps-seq": "2",
+      "x-ps-ts": String(Date.now()),
+      "x-ps-nonce": "single_nonce_002",
+      "x-ps-canary": sess1.canary,
+      "x-ps-proof": proof2,
+    }),
+    rawBody: Buffer.from("{}"),
+  });
+  assert.equal(ev2.blocked, true, "Second request on maxRequestsPerSession:1 session MUST be blocked!");
+  assert.ok(ev2.reasons.some((r) => r.code === "REPEATER_UNKNOWN_OR_EXPIRED_SESSION"));
+
+  // 2) Full Unified Shield: scriptPaths, requireScriptReferer, requireScriptSecChUa, Wappalyzer 0-FP, honeytrap IP lockouts & zero telltale guard strings
+  const origin = http.createServer((req, res) => {
+    if (req.url && req.url.startsWith("/__vibeslayer/loader.js")) {
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      res.end("console.log('loader');");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><html><head><title>R2</title></head><body><div id='app'></div></body></html>");
+  });
+  await new Promise((r) => origin.listen(0, "127.0.0.1", r));
+  const shield = createUnifiedShield({
+    target: `http://127.0.0.1:${origin.address().port}`,
+    veilbreak,
+    mode: "strict",
+    basePath: "/_s",
+    veilbreakBasePath: "/_v",
+    protectedPaths: ["/__vibeslayer/lease"],
+    trustProxy: ["127.0.0.1"],
+    secret: "round2-unified-hardening-secret-32b!",
+    sri: true,
+    handshakePowBits: 8,
+    stealthMode: true,
+    disableBootEndpoint: true,
+    disallowIframeBoot: true,
+    enforceScriptFetchDest: true,
+    requireScriptReferer: true,
+    requireScriptSecChUa: true,
+    scriptPaths: ["/__vibeslayer/loader.js"],
+    maxRequestsPerSession: 1,
+    violationQuarantine: true,
+    trialRateLimit: { uaLockoutThreshold: 2, ipHardThreshold: 3, maxTrialsPerWindow: 5, lockoutScheduleMs: [30_000, 120_000] },
+    exposeDebugHeaders: false,
+    veilbreakOptions: { autoBlockPage: false, requireFetchMetadata: true },
+  });
+  await shield.listen(0, "127.0.0.1");
+  const port = shield.server.address().port;
+
+  const sendReq = (p, headers = {}, method = "GET") =>
+    new Promise((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
+        const ch = [];
+        res.on("data", (c) => ch.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(ch).toString("utf8") }));
+      });
+      r.on("error", reject);
+      r.end();
+    });
+
+  try {
+    const chromeUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+    const ffUa = "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
+    const hostHdr = `127.0.0.1:${port}`;
+    const refHdr = `https://${hostHdr}/`;
+
+    // Real Chrome <script> load on /_s/guard.js & /__vibeslayer/loader.js passes; ZERO telltale strings in stealth guard.js
+    const gChrome = await sendReq(`/_s/guard.js?v=${shield.guardVersion}`, {
+      Host: hostHdr, "X-Forwarded-For": "198.51.100.1", "X-Forwarded-Proto": "https",
+      "User-Agent": chromeUa, "Accept-Language": "en-US",
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+      "Sec-CH-UA": '"Chromium";v="146"', Referer: refHdr,
+    });
+    assert.equal(gChrome.status, 200);
+    new vm.Script(gChrome.body);
+    for (const pat of ["ProxySnare", "VeilBreak", "PS_GUARD", "collectHandshakeProof", "data-ps-boot", "/boot", "C2D|", "AUD|", "GL|", "DOM|", "VB_HS_V4", "PS_ECDH_V2", "PS_HS_AUTH_V1"]) {
+      assert.equal(gChrome.body.toLowerCase().includes(pat.toLowerCase()), false, `Stealth guard.js MUST NOT contain '${pat}'`);
+    }
+
+    const lChrome = await sendReq("/__vibeslayer/loader.js?v=4", {
+      Host: hostHdr, "X-Forwarded-For": "198.51.100.1", "X-Forwarded-Proto": "https",
+      "User-Agent": chromeUa, "Accept-Language": "en-US",
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+      "Sec-CH-UA": '"Chromium";v="146"', Referer: refHdr,
+    });
+    assert.equal(lChrome.status, 200);
+
+    // Real Firefox <script> load without Sec-CH-UA passes (0-FP!)
+    const lFf = await sendReq("/__vibeslayer/loader.js?v=4", {
+      Host: hostHdr, "X-Forwarded-For": "198.51.100.2", "X-Forwarded-Proto": "https",
+      "User-Agent": ffUa, "Accept-Language": "en-US",
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+      Referer: refHdr,
+    });
+    assert.equal(lFf.status, 200, "Firefox without Sec-CH-UA MUST stay 0-FP on scriptPaths");
+
+    // Wappalyzer background/MV3 extension fetch() (Sec-Fetch-Dest: empty + Sec-Fetch-Site: same-origin OR none) gets 403 WITHOUT quarantining real user!
+    for (const sfsVal of ["same-origin", "none", "same-origin", "none"]) {
+      const wapp = await sendReq(`/_s/guard.js?v=${shield.guardVersion}`, {
+        Host: hostHdr, "X-Forwarded-For": "198.51.100.1", "X-Forwarded-Proto": "https",
+        "User-Agent": chromeUa, "Accept-Language": "en-US",
+        "Sec-Fetch-Site": sfsVal, "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+        "Sec-CH-UA": '"Chromium";v="146"', Referer: refHdr,
+      });
+      assert.equal(wapp.status, 403);
+    }
+    assert.equal(shield.engine.isQuarantined({ ip: "198.51.100.1", userAgent: chromeUa }), false, "Wappalyzer Sec-Fetch-Dest:empty MUST NOT quarantine real user");
+
+    // Spoofed curl missing Referer OR missing Sec-CH-UA on Chrome HTTPS is blocked 403 AND counts as probe strikes!
+    const curlNoRef = await sendReq("/__vibeslayer/loader.js", {
+      Host: hostHdr, "X-Forwarded-For": "203.0.113.88", "X-Forwarded-Proto": "https",
+      "User-Agent": chromeUa, "Accept-Language": "en-US",
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+      "Sec-CH-UA": '"Chromium";v="146"',
+    });
+    assert.equal(curlNoRef.status, 403, "Spoofed script request missing Referer MUST be blocked");
+
+    const curlNoCh = await sendReq(`/_s/guard.js?v=${shield.guardVersion}`, {
+      Host: hostHdr, "X-Forwarded-For": "203.0.113.88", "X-Forwarded-Proto": "https",
+      "User-Agent": chromeUa, "Accept-Language": "en-US",
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+      Referer: refHdr,
+    });
+    assert.equal(curlNoCh.status, 403, "Spoofed Chrome HTTPS script request missing Sec-CH-UA MUST be blocked");
+
+    // Honeytrap endpoints (/_s/init, /_v/health, /__proxysnare/boot) return 404 AND trigger IP-wide lockout!
+    const h1 = await sendReq("/_s/init", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-1" });
+    const h2 = await sendReq("/_v/health", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-2" });
+    const h3 = await sendReq("/__proxysnare/boot", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-3" });
+    assert.equal(h1.status, 404);
+    assert.equal(h2.status, 404);
+    assert.equal(h3.status, 404);
+    assert.equal(shield.engine.isQuarantined({ ip: "203.0.113.99", userAgent: chromeUa }), true, "3 honeytrap probes MUST trigger IP-wide lockout across all UAs!");
+
+    // Once IP-locked, even a fully valid <script> request from that IP gets 403!
+    const blockedAfterTrap = await sendReq("/__vibeslayer/loader.js", {
+      Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "X-Forwarded-Proto": "https",
+      "User-Agent": chromeUa, "Accept-Language": "en-US",
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script",
+      "Sec-CH-UA": '"Chromium";v="146"', Referer: refHdr,
+    });
+    assert.equal(blockedAfterTrap.status, 403, "IP-locked client MUST be blocked on scriptPaths even with valid headers");
+  } finally {
+    await shield.close();
+    origin.close();
+  }
+});
+
+test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Hard IP/Subnet Penalties", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  const {
+    HARDNESS_PROFILES,
+    VALID_HARDNESS_LEVELS,
+    resolveHardnessProfile,
+    parseScheduleMs,
+    parseHardnessOverridesFromEnv,
+    createTrialRateLimiter,
+    createPolymorphicTicketStore,
+    xorEncodeJson,
+    decryptTelemetryBlob,
+    evaluateBlindTelemetry,
+  } = require("../src/index.js");
+
+  // 1) All 5 hardness profiles & overrides
+  assert.deepEqual(VALID_HARDNESS_LEVELS, ["relaxed", "standard", "strict", "hardened", "fortress"]);
+  for (const lvl of VALID_HARDNESS_LEVELS) {
+    const p = resolveHardnessProfile(lvl);
+    assert.equal(p.level, lvl);
+    assert.ok(Array.isArray(p.lockoutScheduleMs) && p.lockoutScheduleMs.length >= 3);
+  }
+  assert.deepEqual(parseScheduleMs("15m,2h,24h,7d"), [900_000, 7_200_000, 86_400_000, 604_800_000]);
+  const envProf = parseHardnessOverridesFromEnv({
+    SHIELD_HARDNESS: "strict",
+    SHIELD_POW_BITS: "19",
+    SHIELD_SUBNET_THRESHOLD: "2",
+    SHIELD_BAN_SCHEDULE: "30m,6h,3d",
+    SHIELD_REQUIRE_HUMAN: "0",
+  });
+  assert.equal(envProf.level, "strict");
+  assert.equal(envProf.powBits, 19);
+  assert.equal(envProf.subnetHardThreshold, 2);
+  assert.equal(envProf.requireHumanKinematics, false);
+  assert.deepEqual(envProf.lockoutScheduleMs, [1_800_000, 21_600_000, 259_200_000]);
+
+  // 2) Persistent disk ban ledger + repeat-offender tier escalation + /24 & /48 subnet quarantine + anti-hammering
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-ban-test-"));
+  const banFile = path.join(tmpDir, "bans.json");
+  try {
+    let now = Date.now();
+    const rl1 = createTrialRateLimiter({
+      hardness: "hardened",
+      persistPath: banFile,
+      persistDebounceMs: 0,
+    });
+    assert.equal(rl1.profile.level, "hardened");
+    assert.deepEqual(rl1.profile.lockoutScheduleMs, [900_000, 7_200_000, 86_400_000, 604_800_000]);
+
+    // First hard strike -> immediate 15m IP ban (tier 1)
+    const r1 = rl1.recordFailure({ ip: "198.51.100.10", userAgent: "atk-1", hard: true, reason: "CDP_ACTIVE", now });
+    assert.equal(r1.blocked, true);
+    assert.equal(r1.scope, "ip");
+    assert.equal(r1.tier, 1);
+    assert.equal(r1.lockoutMs, 900_000);
+
+    // Anti-hammering: hitting while banned with recordHit:true extends ban by banHitExtendMs (120s)
+    const c1 = rl1.check({ ip: "198.51.100.10", userAgent: "atk-2", now: now + 5_000, recordHit: true });
+    assert.equal(c1.blocked, true);
+    assert.equal(c1.extendedByMs, 120_000);
+    assert.ok(c1.retryAfterMs >= 900_000 - 5_000 + 120_000 - 10);
+
+    // Flush & reload in a brand-new limiter instance (simulates server restart!)
+    rl1.flush();
+    assert.ok(fs.existsSync(banFile));
+    const st = fs.statSync(banFile);
+    assert.equal(st.mode & 0o777, 0o600, "Ban store file MUST be 0600");
+
+    const rl2 = createTrialRateLimiter({
+      hardness: "hardened",
+      persistPath: banFile,
+      persistDebounceMs: 0,
+    });
+    assert.equal(rl2.check({ ip: "198.51.100.10", userAgent: "fresh-ua", now: now + 10_000 }).blocked, true, "IP ban MUST survive restart");
+
+    // After first 15m+2m ban expires, repeat offense escalates to Tier 2 (2 hours = 7,200,000 ms)!
+    const tAfter1 = now + 1_200_000;
+    assert.equal(rl2.check({ ip: "198.51.100.10", userAgent: "fresh-ua", now: tAfter1 }).allowed, true);
+    const r2 = rl2.recordFailure({ ip: "198.51.100.10", userAgent: "fresh-ua", hard: true, reason: "DEBUGGER_BURST_TOO_SLOW", now: tAfter1 });
+    assert.equal(r2.blocked, true);
+    assert.equal(r2.tier, 2);
+    assert.equal(r2.lockoutMs, 7_200_000);
+
+    // /24 subnet quarantine after 3 hard offenders in same /24 (hardened subnetHardThreshold = 3)
+    rl2.recordFailure({ ip: "203.0.113.11", userAgent: "bot-a", hard: true, reason: "SW", now });
+    rl2.recordFailure({ ip: "203.0.113.12", userAgent: "bot-b", hard: true, reason: "SW", now: now + 100 });
+    const subHit = rl2.recordFailure({ ip: "203.0.113.13", userAgent: "bot-c", hard: true, reason: "SW", now: now + 200 });
+    assert.equal(subHit.subnetBlocked, true);
+    assert.equal(rl2.check({ ip: "203.0.113.99", userAgent: "new-ip-same-24", now: now + 300 }).blocked, true, "4th IP in poisoned /24 MUST be quarantined");
+    assert.equal(rl2.check({ ip: "203.0.113.99", userAgent: "new-ip-same-24", now: now + 300 }).scope, "subnet");
+
+    // /48 IPv6 subnet quarantine
+    rl2.recordFailure({ ip: "2001:db8:abcd:1::1", userAgent: "v6-a", hard: true, reason: "SW", now });
+    rl2.recordFailure({ ip: "2001:db8:abcd:2::2", userAgent: "v6-b", hard: true, reason: "SW", now: now + 100 });
+    rl2.recordFailure({ ip: "2001:db8:abcd:3::3", userAgent: "v6-c", hard: true, reason: "SW", now: now + 200 });
+    assert.equal(rl2.check({ ip: "2001:db8:abcd:ffff::9", userAgent: "v6-d", now: now + 300 }).scope, "subnet");
+
+    // Unban removes persisted IP ban
+    rl2.unban({ ip: "198.51.100.10" });
+    rl2.flush();
+    const rl3 = createTrialRateLimiter({ hardness: "hardened", persistPath: banFile, persistDebounceMs: 0 });
+    assert.equal(rl3.check({ ip: "198.51.100.10", userAgent: "fresh-ua", now: tAfter1 + 1000 }).allowed, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3) 100% Server-Side Blind Telemetry Judge (evaluateBlindTelemetry + decryptTelemetryBlob)
+  const tStore = createPolymorphicTicketStore();
+  const ticket = tStore.mint({ ip: "198.51.100.20", uaHash: "u1", routeKey: "/" });
+  assert.ok(Array.isArray(ticket.bz) && ticket.bz.length === 6);
+  assert.ok(ticket.expectedSvgLen > 50);
+  assert.ok(Array.isArray(ticket.expectedGlPx) && ticket.expectedGlPx.length === 4);
+  assert.ok(Array.isArray(ticket.expectedGlPx2) && ticket.expectedGlPx2.length === 4);
+
+  // Derive valid witnesses matching ticket.challenge
+  const specH = crypto.createHash("sha256").update(`VB_W4_SPEC|${ticket.challenge}`, "utf8").digest();
+  const c2Buf = Buffer.allocUnsafe(16 * 16 * 4);
+  for (let i = 0; i < c2Buf.length; i += 4) {
+    c2Buf[i] = 40 + (specH[0] % 176); c2Buf[i + 1] = 40 + (specH[1] % 176); c2Buf[i + 2] = 40 + (specH[2] % 176); c2Buf[i + 3] = 255;
+  }
+  const c2Hex = crypto.createHash("sha256").update(`C2D|${ticket.challenge}|`, "utf8").update(c2Buf).digest("hex").slice(0, 32);
+  const glBuf = Buffer.allocUnsafe(16 * 16 * 4);
+  for (let i = 0; i < glBuf.length; i += 4) {
+    glBuf[i] = 40 + (specH[3] % 176); glBuf[i + 1] = 40 + (specH[4] % 176); glBuf[i + 2] = 40 + (specH[5] % 176); glBuf[i + 3] = 255;
+  }
+  const glHex = crypto.createHash("sha256").update(`GL|${ticket.challenge}|`, "utf8").update(glBuf).digest("hex").slice(0, 32);
+  const audHex = crypto.createHash("sha256").update(`AUD|${ticket.challenge}|`, "utf8").update(Buffer.alloc(512 * 4)).digest("hex").slice(0, 32);
+  const dX = 12 + (specH[6] % 40), dY = 16 + (specH[7] % 40), dW = 64 + (specH[8] % 64), dH = 32 + (specH[9] % 48);
+  const domHex = crypto.createHash("sha256").update(`DOM|${ticket.challenge}|${dX.toFixed(4)}|${dY.toFixed(4)}|${dW.toFixed(4)}|${dH.toFixed(4)}`, "utf8").digest("hex").slice(0, 32);
+
+  const makeCleanRaw = () => ({
+    w: {
+      wt: 48,
+      wg: 11.5,
+      wp: 8200,
+      wl: 8050,
+      wm: 14,
+      ua: CHROME_UA,
+      pl: "Linux x86_64",
+      hw: 8,
+      wd: 0,
+      cdp: 0,
+      sd: 1,
+      wr: "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630, OpenGL 4.6)",
+    },
+    m: {
+      mt: 45,
+      dt: 47,
+      nt: [1, 1, 0],
+      if: [1, 1, 0, 0, 0, 0],
+      wd: 0,
+      au: 0,
+      cp: [0, 0],
+      gm: [1440, 900, 1440, 812, 1920, 1080, 1, 1, 0, 0],
+      c2: [c2Hex, 0, 0],
+      gl: [glHex, 0, "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630, OpenGL 4.6)", "Google Inc. (Intel)", 11.2, ticket.expectedGlPx, ticket.expectedGlPx2],
+      ad: [audHex, 0, 0],
+      dm: [domHex, 0],
+      fn: [0, 0, -1],
+      sv: ticket.expectedSvgLen,
+      pl: "Linux x86_64",
+    },
+    k: { k: "p", tr: 1, n: 12, pl: 140, sp: 240, md: 8.4, cv: 0.28, co: 16, mv: 12 },
+  });
+
+  // Encrypted round-trip via Worker telemetry key
+  const cleanRaw = makeCleanRaw();
+  const encBlob = xorEncodeJson(cleanRaw, ticket.teleKey);
+  const dec = decryptTelemetryBlob(encBlob, ticket.teleKey);
+  assert.deepEqual(dec, cleanRaw);
+
+  const profHard = resolveHardnessProfile("hardened");
+  const okRes = evaluateBlindTelemetry(dec, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(okRes.ok, true, `Clean real Chrome telemetry MUST pass: ${okRes.reason}`);
+
+  // iOS Safari Private Browsing tolerance (small +/-2 Canvas2D noise + empty Audio, valid WebGL + DOM + touch)
+  const iosUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+  const iosRaw = makeCleanRaw();
+  iosRaw.w.ua = iosUa; iosRaw.w.pl = "iPhone"; iosRaw.w.wr = "Apple GPU";
+  iosRaw.m.pl = "iPhone"; iosRaw.m.gm = [390, 844, 390, 844, 390, 844, 3, 1, 5, 0];
+  iosRaw.m.c2 = ["", 2, 0]; // Safari Private Browsing adds tiny +/-2 RGB noise -> empty hash, md=2 <= 10
+  iosRaw.m.ad = ["", 0, 0];
+  iosRaw.m.gl[2] = "Apple GPU";
+  iosRaw.m.gl[4] = 95; // Mobile GPU timing exempted!
+  iosRaw.w.wg = 98;
+  iosRaw.k = { k: "t", tr: 1, tc: 1 };
+  const iosOk = evaluateBlindTelemetry(iosRaw, ticket, { ua: iosUa }, profHard);
+  assert.equal(iosOk.ok, true, `iOS Safari Private Browsing MUST pass 0-FP: ${iosOk.reason}`);
+
+  // Attack A: CDP Debugger.setBreakpoint pause (Worker wall-clock > maxAuditBurstMs)
+  const atkPause = makeCleanRaw();
+  atkPause.w.wt = 1250;
+  atkPause.m.mt = 1245;
+  const rPause = evaluateBlindTelemetry(atkPause, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rPause.ok, false);
+  assert.equal(rPause.hard, true);
+  assert.ok(rPause.reason.startsWith("DEBUGGER_BURST_TOO_SLOW"));
+
+  // Attack B: Main-thread fakes mt=40 after pausing at breakpoint while Worker saw wt=520
+  const atkDrift = makeCleanRaw();
+  atkDrift.w.wt = 520;
+  atkDrift.m.mt = 40;
+  const rDrift = evaluateBlindTelemetry(atkDrift, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rDrift.ok, false);
+  assert.equal(rDrift.hard, true);
+  assert.ok(rDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
+
+  // Attack C: SwiftShader disguised by rewriting main-thread wr while Worker OffscreenCanvas reports SwiftShader
+  const atkSwWorker = makeCleanRaw();
+  atkSwWorker.w.wr = "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)";
+  const rSwWorker = evaluateBlindTelemetry(atkSwWorker, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rSwWorker.ok, false);
+  assert.equal(rSwWorker.hard, true);
+  assert.ok(rSwWorker.reason.startsWith("HEADLESS_SOFTWARE_WEBGL"));
+
+  // Attack D: SwiftShader disguised in BOTH wr & w.wr, caught by CPU contention physics (glMs=71ms, cpuRatio=0.78 < 0.86)
+  const atkSwContention = makeCleanRaw();
+  atkSwContention.m.gl[4] = 71;
+  atkSwContention.w.wg = 72;
+  atkSwContention.w.wp = 8200;
+  atkSwContention.w.wl = 6400; // ratio 0.78
+  const rCont = evaluateBlindTelemetry(atkSwContention, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rCont.ok, false);
+  assert.equal(rCont.hard, true);
+  assert.ok(rCont.reason.startsWith("WEBGL_SW_CPU_CONTENTION"));
+
+  // Attack E: Main-thread edits glMs from 72ms down to 8ms while Worker recorded wg=260ms
+  const atkGlTamper = makeCleanRaw();
+  atkGlTamper.m.gl[4] = 8;
+  atkGlTamper.w.wg = 260;
+  const rTamper = evaluateBlindTelemetry(atkGlTamper, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rTamper.ok, false);
+  assert.equal(rTamper.hard, true);
+  assert.ok(rTamper.reason.startsWith("WEBGL_TIMING_TAMPER"));
+
+  // Attack F: Dual-coordinate shader pixel 2 spoofed
+  const atkPx2 = makeCleanRaw();
+  atkPx2.m.gl[6] = [0, 0, 0, 255];
+  const rPx2 = evaluateBlindTelemetry(atkPx2, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rPx2.ok, false);
+  assert.ok(rPx2.reason.startsWith("WEBGL_SHADER_WITNESS2_MISMATCH"));
+
+  // Attack G: Fortress profile catches CDP Input.dispatchMouseEvent (co=0, mv=0)
+  const atkCdpMouse = makeCleanRaw();
+  atkCdpMouse.k.co = 0; atkCdpMouse.k.mv = 0;
+  const rFort = evaluateBlindTelemetry(atkCdpMouse, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
+  assert.equal(rFort.ok, false);
+  assert.equal(rFort.reason, "KINEMATICS_CDP_SYNTHETIC_POINTER");
+
+  // 4) Engine hardness option & CLI help flags check
+  const engHard = createProxySnareEngine({ secret: "test-secret-0123456789abcdef", hardness: "hardened" });
+  assert.ok(engHard.rateLimiter);
+  assert.equal(engHard.rateLimiter.profile.level, "hardened");
+
+  const helpOut = execFileSync(process.execPath, [path.resolve(__dirname, "../bin/proxysnare.js"), "--help"], { encoding: "utf8" });
+  assert.ok(helpOut.includes("--hardness"));
+  assert.ok(helpOut.includes("--ban-file"));
+  assert.ok(helpOut.includes("--ban-schedule"));
+  assert.ok(helpOut.includes("--subnet-threshold"));
+  assert.ok(helpOut.includes("--tarpit-ms"));
 });

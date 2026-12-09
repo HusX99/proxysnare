@@ -1,5 +1,6 @@
 import type * as crypto from "node:crypto";
 import type { NormalizedProxySnareMode, ProxySnareMode, ProxySnarePreset } from "./presets.js";
+import type { TrialRateLimiter, TrialRateLimiterOptions } from "./rate-limit.js";
 export type { NormalizedProxySnareMode, ProxySnareMode, ProxySnarePreset } from "./presets.js";
 
 export interface ProxySnareReason {
@@ -79,6 +80,9 @@ export interface ProxySnareEngineOptions {
   blockAutomationOnAllRoutes?: boolean;
   stealthMode?: boolean;
   violationQuarantine?: boolean;
+  trialRateLimit?: boolean | TrialRateLimiterOptions;
+  rateLimiter?: TrialRateLimiter | null;
+  maxRequestsPerSession?: number;
   quarantineTtlMs?: number;
   quarantineWindowMs?: number;
   quarantineIpHardThreshold?: number;
@@ -136,6 +140,8 @@ export interface ProxySnareEngine {
   blockAutomationOnAllRoutes: boolean;
   stealthMode: boolean;
   violationQuarantine: boolean;
+  maxRequestsPerSession: number;
+  rateLimiter: TrialRateLimiter | null;
   powPrefix: string;
   hkdfPrefix: string;
   signPrefix: string;
@@ -162,7 +168,8 @@ export interface ProxySnareEngine {
   allowBoot(ip: string, now?: number): boolean;
   allowHtmlBoot(ip: string, now?: number): boolean;
   isQuarantined(opts?: { ip?: string; userAgent?: string }, now?: number): boolean;
-  recordHandshakeViolation(opts?: { ip?: string; userAgent?: string; hard?: boolean }, now?: number): { quarantined: boolean; uaCount?: number };
+  recordHandshakeViolation(opts?: { ip?: string; userAgent?: string; hard?: boolean; weight?: number; reason?: string }, now?: number): { quarantined: boolean; uaCount?: number; ipCount?: number; scope?: string; tier?: number; retryAfterMs?: number };
+  recordProbeViolation(opts?: { ip?: string; userAgent?: string; path?: string; reason?: string }, now?: number): { quarantined: boolean; uaCount?: number; ipCount?: number; scope?: string; tier?: number; retryAfterMs?: number };
   issueBootChallenge(opts?: { ip?: string; userAgent?: string }): ProxySnareBootChallenge | null;
   consumeBootChallenge(opts?: {
     bootToken?: string;
