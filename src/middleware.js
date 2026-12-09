@@ -398,6 +398,17 @@ function createProxySnareMiddleware(options = {}) {
   const handshakeRoutePath = `${basePath}/handshake`;
   const exposeDebugHeaders = options.exposeDebugHeaders !== false;
   const silentReject = Boolean(options.silentReject);
+  const pickSilentRecoveryHeaders = (extraHeaders) => {
+    const out = {};
+    if (!extraHeaders || typeof extraHeaders !== "object") return out;
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      const kl = k.toLowerCase();
+      if (kl === "retry-after" || kl === "x-ps-rehandshake" || kl === "x-ps-redirect-get" || kl === "x-ps-next-boot") {
+        out[k] = v;
+      }
+    }
+    return out;
+  };
   const sendJson = silentReject
     ? (res, status, obj, extraHeaders = {}, isHead = false, req = null) => {
         if (status >= 400) {
@@ -408,9 +419,10 @@ function createProxySnareMiddleware(options = {}) {
             !req.complete &&
             !req.readableEnded &&
             hasRequestBodyHeader(req.headers);
-          res.writeHead(status === 404 ? 404 : 403, {
+          res.writeHead(status, {
             "Cache-Control": "no-store",
             "Content-Length": 0,
+            ...pickSilentRecoveryHeaders(extraHeaders),
             ...(closeUnread ? { Connection: "close" } : {}),
           });
           res.end();
@@ -843,6 +855,7 @@ function createProxySnareMiddleware(options = {}) {
       canary: String(edge.canary || ""),
       journalSteps: edgeSteps,
       ...(edgeSteps >= MAX_EDGE_JOURNAL_RECORDS || edge.journalExhausted ? { journalExhausted: true } : {}),
+      ...(edge.retired ? { retired: true } : {}),
     };
   };
   const rememberJournalWalkProgress = (sid, snap) => {
@@ -1829,7 +1842,10 @@ function createProxySnareMiddleware(options = {}) {
         }
       }
       if (requireScriptSecChUa) {
-        const isHttps = Boolean(reqObj.socket?.encrypted) || String(reqObj.headers["x-forwarded-proto"] || "").toLowerCase().startsWith("https");
+        const xfpFirst = fromTrustedProxy
+          ? String(reqObj.headers["x-forwarded-proto"] || "").split(",", 1)[0].trim().toLowerCase()
+          : "";
+        const isHttps = Boolean(reqObj.socket?.encrypted) || xfpFirst === "https";
         if (isHttps && parseBrowserMajorChrome(ua) >= 90 && !String(reqObj.headers["sec-ch-ua"] || "").trim()) {
           engine.recordProbeViolation({ ip, userAgent: ua, path: targetPath, reason: "SCRIPT_SEC_CH_UA_REQUIRED" });
           return { ok: false, status: 403, error: "SCRIPT_SEC_CH_UA_REQUIRED" };
@@ -1840,19 +1856,22 @@ function createProxySnareMiddleware(options = {}) {
 
     if ((req.method === "GET" || req.method === "HEAD") && pathname === guardRoutePath) {
       const isHead = req.method === "HEAD";
-      if (useStaticSri || engine.mode === "off") {
-        if (enforceScriptFetchDest && engine.mode !== "off") {
-          const gate = checkScriptAssetGate(req, guardRoutePath, getTrustInfo());
-          if (!gate.ok) {
-            sendJson(res, gate.status, { ok: false, error: gate.error }, { "Cache-Control": "no-store", Vary: "Accept-Encoding, Sec-Fetch-Dest" }, isHead, req);
-            return true;
-          }
+      if (enforceScriptFetchDest && engine.mode !== "off") {
+        const gate = checkScriptAssetGate(req, guardRoutePath, getTrustInfo());
+        if (!gate.ok) {
+          sendJson(res, gate.status, { ok: false, error: gate.error }, { "Cache-Control": "no-store", Vary: "Accept-Encoding, Sec-Fetch-Dest" }, isHead, req);
+          return true;
         }
+      }
+      if (useStaticSri || engine.mode === "off") {
         const query = qIdxUrl >= 0 ? urlStr.slice(qIdxUrl + 1) : "";
         const hasMatchingVer = guardVerQueryRe.test(query);
-        const ccVal = hasMatchingVer
-          ? "public, max-age=31536000, immutable, no-transform"
-          : "public, no-cache, no-transform";
+        const ccVal =
+          enforceScriptFetchDest && engine.mode !== "off"
+            ? "private, no-store, no-transform"
+            : hasMatchingVer
+              ? "public, max-age=31536000, immutable, no-transform"
+              : "public, no-cache, no-transform";
         const varyVal = enforceScriptFetchDest ? "Accept-Encoding, Sec-Fetch-Dest" : "Accept-Encoding";
         const asset = pickStaticGuardEncoding(req);
         const inm = String(req.headers["if-none-match"] || "").trim();
@@ -1947,7 +1966,7 @@ function createProxySnareMiddleware(options = {}) {
         return true;
       }
       const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
-      if (engine.isQuarantined({ ip, userAgent: req.headers["user-agent"] || "" })) {
+      if (engine.mode !== "off" && engine.mode !== "monitor" && engine.isQuarantined({ ip, userAgent: req.headers["user-agent"] || "" })) {
         sendJson(res, 403, { ok: false, error: "REPEATER_OR_PROXY_BLOCKED" }, {}, false, req);
         return true;
       }
@@ -2278,7 +2297,11 @@ function createProxySnareMiddleware(options = {}) {
       if (engine.rateLimiter) {
         engine.rateLimiter.recordSuccess({ ip, userAgent: ua });
       }
-      sendJson(res, 200, { ok: true, ...sess }, { "Vary": "Origin, User-Agent" });
+      const nextBoot =
+        disableBootEndpoint && engine.mode !== "off" && engine.allowBoot(ip)
+          ? engine.issueBootChallenge({ ip, userAgent: ua })
+          : null;
+      sendJson(res, 200, { ok: true, ...sess, ...(nextBoot ? { nextBoot } : {}) }, { "Vary": "Origin, User-Agent" });
       return true;
     }
 
@@ -2819,7 +2842,7 @@ function createProxySnareMiddleware(options = {}) {
           }
         }
       }
-      if (!verdict.blocked && verdict.nextCanary && pendingAdvance) {
+      if (!verdict.blocked && pendingAdvance && (verdict.nextCanary || pendingAdvance.retired)) {
         let commitRes;
         try {
           commitRes = await commitSessionTransition(psSidHdr, pendingAdvance);
@@ -2830,10 +2853,16 @@ function createProxySnareMiddleware(options = {}) {
           throw commitErr;
         }
         if (commitRes && commitRes.ok && commitRes.record) {
-          verdict.nextCanary = commitRes.record.canary;
-          verdict.canaryAck = `${psSidHdr.slice(0, 8)}:${commitRes.record.lastSeq}`;
-          if (commitRes.rehandshakeAfter) {
+          if (commitRes.record.retired) {
+            verdict.nextCanary = null;
+            verdict.canaryAck = null;
             verdict.rehandshakeRecommended = true;
+          } else {
+            verdict.nextCanary = commitRes.record.canary;
+            verdict.canaryAck = `${psSidHdr.slice(0, 8)}:${commitRes.record.lastSeq}`;
+            if (commitRes.rehandshakeAfter) {
+              verdict.rehandshakeRecommended = true;
+            }
           }
         } else {
           verdict.nextCanary = null;
@@ -2904,8 +2933,29 @@ function createProxySnareMiddleware(options = {}) {
         }
       }
     }
+    let nextBootHdrVal = "";
+    const canMintReplacementBoot =
+      disableBootEndpoint &&
+      engine.mode !== "off" &&
+      verdict.rehandshakeRecommended &&
+      (!verdict.blocked ||
+        !verdict.reasons.some(
+          (r) => r.code === "REPEATER_UNKNOWN_OR_EXPIRED_SESSION" || r.code === "REPEATER_PROOF_MISSING"
+        ));
+    if (canMintReplacementBoot) {
+      const nbIp = getClientIpLazy();
+      const nbUa = String(req.headers["user-agent"] || "");
+      if (
+        (engine.mode === "monitor" || !engine.isQuarantined({ ip: nbIp, userAgent: nbUa })) &&
+        engine.allowBoot(nbIp)
+      ) {
+        const nb = engine.issueBootChallenge({ ip: nbIp, userAgent: nbUa });
+        if (nb) nextBootHdrVal = Buffer.from(JSON.stringify(nb), "utf8").toString("base64url");
+      }
+    }
     if (verdict.rehandshakeRecommended) {
       res.setHeader("X-PS-Rehandshake", "1");
+      if (nextBootHdrVal && !verdict.blocked) res.setHeader("X-PS-Next-Boot", nextBootHdrVal);
     }
 
     if (verdict.blocked) {
@@ -2919,6 +2969,7 @@ function createProxySnareMiddleware(options = {}) {
       }
       const extra = { "X-PS-Denied": "1" };
       if (verdict.rehandshakeRecommended) extra["X-PS-Rehandshake"] = "1";
+      if (nextBootHdrVal) extra["X-PS-Next-Boot"] = nextBootHdrVal;
       if (verdict.redirectGetHint) extra["X-PS-Redirect-Get"] = "1";
       const body = exposeDebugHeaders
         ? {
@@ -3013,6 +3064,7 @@ function createProxySnareMiddleware(options = {}) {
   Object.defineProperty(handle, "_setCleanRawPath", { value: (req, p) => { cleanRawPathCache.set(req, p); }, enumerable: false });
   Object.defineProperty(handle, "_getCleanRawPath", { value: (req) => cleanRawPathCache.get(req), enumerable: false });
   Object.defineProperty(handle, "_staticGuardJs", { value: staticGuardJs, enumerable: false });
+  Object.defineProperty(handle, "_hasScriptPath", { value: (p) => scriptPathsSet.size > 0 && scriptPathsSet.has(p), enumerable: false });
   handle.captureRawBody = (req, _res, buf) => {
     if (buf) req.rawBody = Buffer.from(buf);
   };
@@ -3354,6 +3406,17 @@ function createProxySnareServer(options = {}) {
   const basePath = String(options.basePath || "/__proxysnare").replace(/\/+$/, "") || "/__proxysnare";
   const exposeDebugHeaders = options.exposeDebugHeaders !== false;
   const silentReject = Boolean(options.silentReject);
+  const pickSilentRecoveryHeaders = (extraHeaders) => {
+    const out = {};
+    if (!extraHeaders || typeof extraHeaders !== "object") return out;
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      const kl = k.toLowerCase();
+      if (kl === "retry-after" || kl === "x-ps-rehandshake" || kl === "x-ps-redirect-get" || kl === "x-ps-next-boot") {
+        out[k] = v;
+      }
+    }
+    return out;
+  };
   const sendJson = silentReject
     ? (res, status, obj, extraHeaders = {}, isHead = false, req = null) => {
         if (status >= 400) {
@@ -3364,9 +3427,10 @@ function createProxySnareServer(options = {}) {
             !req.complete &&
             !req.readableEnded &&
             hasRequestBodyHeader(req.headers);
-          res.writeHead(status === 404 ? 404 : 403, {
+          res.writeHead(status, {
             "Cache-Control": "no-store",
             "Content-Length": 0,
+            ...pickSilentRecoveryHeaders(extraHeaders),
             ...(closeUnread ? { Connection: "close" } : {}),
           });
           res.end();
@@ -3445,6 +3509,7 @@ function createProxySnareServer(options = {}) {
               blockAiCrawlers: middleware.engine.blockAiCrawlers,
               fromTrustedProxy: fromTp,
               strictConnectionCheck: strictConn,
+              disallowIframeBoot: Boolean(options.disallowIframeBoot),
             });
             if (!htmlBootstrapProbe) {
               staticAssetProbe = isStaticSubresourceProbe(req, {
@@ -3456,6 +3521,10 @@ function createProxySnareServer(options = {}) {
             }
           }
         }
+      }
+      if (staticAssetProbe && middleware._hasScriptPath(middleware._getPrePath(req) || normalizePathname(req.url || "/"))) {
+        if (await middleware(req, res)) return true;
+        return false;
       }
       if (htmlBootstrapProbe || staticAssetProbe) return false;
       return Boolean(await middleware(req, res));
@@ -3721,7 +3790,10 @@ function createProxySnareServer(options = {}) {
                     if (eligibleForBoot) {
                       const ip = middleware.engine.extractClientIp(req, false, htmlFromTp);
                       const htmlUa = String(req.headers["user-agent"] || "");
-                      if (!middleware.engine.isQuarantined({ ip, userAgent: htmlUa }) && middleware.engine.allowHtmlBoot(ip)) {
+                      const quarantinedHtml =
+                        middleware.engine.mode !== "monitor" &&
+                        middleware.engine.isQuarantined({ ip, userAgent: htmlUa });
+                      if (!quarantinedHtml && middleware.engine.allowHtmlBoot(ip)) {
                         htmlBoot = middleware.engine.issueBootChallenge({
                           ip,
                           userAgent: htmlUa,

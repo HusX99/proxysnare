@@ -118,8 +118,17 @@ function sha256HexStr(s) {
 }
 
 function safeEqualHexStr(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length || a.length === 0) return false;
-  return crypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+  if (
+    typeof a !== "string" ||
+    typeof b !== "string" ||
+    a.length === 0 ||
+    a.length !== b.length ||
+    !/^[0-9a-f]+$/i.test(a) ||
+    !/^[0-9a-f]+$/i.test(b)
+  ) {
+    return false;
+  }
+  return safeEqualBuf(Buffer.from(a.toLowerCase(), "utf8"), Buffer.from(b.toLowerCase(), "utf8"));
 }
 
 function computeExpectedShaderPx(g1, g2, coordX = 256, coordY = 256, dim = 512) {
@@ -243,7 +252,16 @@ function createPolymorphicTicketStore({
   }
 
   function mint({ ip, uaHash, routeKey = "/", difficulty = 14, now = Date.now() }) {
-    if (byTicket.size >= maxTickets) prune(now);
+    if (byTicket.size >= maxTickets) {
+      prune(now);
+      while (byTicket.size >= maxTickets) {
+        const oldest = byTicket.keys().next().value;
+        if (!oldest) break;
+        const evict = byTicket.get(oldest);
+        byTicket.delete(oldest);
+        if (evict) byHs.delete(evict.hsId);
+      }
+    }
     const ticketId = crypto.randomBytes(12).toString("hex");
     const hsId = crypto.randomBytes(12).toString("hex");
     const attestKey = crypto.randomBytes(32);
@@ -364,6 +382,8 @@ function createPolymorphicTicketStore({
 /**
  * Mints a short-lived HMAC-SHA256 capability cookie value bound to (ip, uaHash, routeKey).
  */
+const MAX_CAP_COOKIE_LEN = 512;
+
 function signCapabilityCookie(secret, { ip, uaHash, routeKey, ttlMs = 45_000, now = Date.now() }) {
   const exp = now + Math.max(5_000, Math.min(300_000, Math.floor(ttlMs)));
   const nonce = crypto.randomBytes(8).toString("hex");
@@ -373,11 +393,15 @@ function signCapabilityCookie(secret, { ip, uaHash, routeKey, ttlMs = 45_000, no
     .createHmac("sha256", secret)
     .update(`PS_CAP_V1|${payload}|${ip}|${uaHash}`)
     .digest("base64url");
-  return `${payload}.${sig}`;
+  const cookie = `${payload}.${sig}`;
+  if (cookie.length > MAX_CAP_COOKIE_LEN) {
+    throw new RangeError(`Capability cookie exceeds maximum length (${MAX_CAP_COOKIE_LEN})`);
+  }
+  return cookie;
 }
 
 function verifyCapabilityCookie(secret, cookieVal, { ip, uaHash, now = Date.now() }) {
-  if (typeof cookieVal !== "string" || cookieVal.length < 24 || cookieVal.length > 512) {
+  if (typeof cookieVal !== "string" || cookieVal.length < 24 || cookieVal.length > MAX_CAP_COOKIE_LEN) {
     return { ok: false, reason: "CAP_MISSING" };
   }
   const parts = cookieVal.split(".");
@@ -493,6 +517,10 @@ function verifyWebglGpuCoherence({
     }
   }
   if (requireShaderWitness) {
+    const validVec4 = (vec) => Array.isArray(vec) && vec.length === 4 && vec.every((n) => typeof n === "number" && Number.isFinite(n));
+    if (!validVec4(expectedPx)) {
+      return { ok: false, reason: "WEBGL_SHADER_EXPECTED_INVALID" };
+    }
     if (!Array.isArray(glPx) || glPx.length !== 4) {
       return { ok: false, reason: "WEBGL_SHADER_WITNESS_MISSING" };
     }
@@ -502,7 +530,10 @@ function verifyWebglGpuCoherence({
         return { ok: false, reason: "WEBGL_SHADER_WITNESS_MISMATCH" };
       }
     }
-    if (Array.isArray(expectedPx2) && expectedPx2.length === 4) {
+    if (expectedPx2 !== null && expectedPx2 !== undefined) {
+      if (!validVec4(expectedPx2)) {
+        return { ok: false, reason: "WEBGL_SHADER_EXPECTED2_INVALID" };
+      }
       if (!Array.isArray(glPx2) || glPx2.length !== 4) {
         return { ok: false, reason: "WEBGL_SHADER_WITNESS2_MISSING" };
       }

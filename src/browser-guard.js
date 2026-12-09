@@ -1238,6 +1238,30 @@ function buildBrowserGuardScript({
       return out;
     }
 
+    function decodeBootB64(raw) {
+      try {
+        if (!raw || typeof raw !== "string") return null;
+        const bytes = fromBase64(raw);
+        let text = "";
+        if (_textDecoder && _decodeUtf8) {
+          text = _ra(_decodeUtf8, _textDecoder, [bytes]);
+        } else {
+          for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+        }
+        const parsed = _ra(_jsonParse, JSON, [text]);
+        return parsed && typeof parsed === "object" && typeof parsed.bootToken === "string" ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function absorbNextBootHdr(raw) {
+      const parsed = decodeBootB64(raw);
+      if (parsed && (!parsed.exp || parsed.exp > _dateNow() + 2000)) {
+        pendingBoot = parsed;
+      }
+    }
+
     function parseBootAttr(el) {
       try {
         const _bAttr = ${isStealthMode ? `_dx(${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba|${mangleSeed}`).a)},${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba|${mangleSeed}`).b)})` : '"data-ps-boot"'};
@@ -1247,15 +1271,7 @@ function buildBrowserGuardScript({
           try { el.removeAttribute("data-require-vb"); } catch {}
           try { el.removeAttribute("data-unified-bundle"); } catch {}
         }
-        if (!raw) return null;
-        const bytes = fromBase64(raw);
-        let text = "";
-        if (_textDecoder && _decodeUtf8) {
-          text = _ra(_decodeUtf8, _textDecoder, [bytes]);
-        } else {
-          for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
-        }
-        return _ra(_jsonParse, JSON, [text]);
+        return decodeBootB64(raw);
       } catch {
         return null;
       }
@@ -5435,6 +5451,48 @@ function buildBrowserGuardScript({
         return out;
       }
       pendingBoot = null;${disableBootEndpoint ? `
+      try {
+        const _bAttr = ${isStealthMode ? `_dx(${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba2|${mangleSeed}`).a)},${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba2|${mangleSeed}`).b)})` : '"data-ps-boot"'};
+        const domEl = typeof document !== "undefined" && document && typeof document.querySelector === "function"
+          ? document.querySelector("[" + _bAttr + "]")
+          : null;
+        const domBoot = domEl ? parseBootAttr(domEl) : null;
+        if (domBoot && domBoot.bootToken && (!domBoot.exp || domBoot.exp > _dateNow() + 2000)) {
+          const out = _objCreate(null);
+          out.boot = domBoot;
+          out.fromStamped = true;
+          return out;
+        }
+      } catch {}
+      if (origFetch && typeof location !== "undefined" && location && typeof location.href === "string") {
+        try {
+          const docInit = _objCreate(null);
+          docInit.method = "GET";
+          docInit.credentials = "same-origin";
+          docInit.cache = "no-store";
+          const docHdrs = _objCreate(null);
+          docHdrs["Accept"] = "text/html";
+          docInit.headers = docHdrs;
+          if (signal) docInit.signal = signal;
+          const docResp = (await _p5(origFetch(location.href, docInit))).v;
+          if (readRespStatus(docResp) >= 200 && readRespStatus(docResp) < 300) {
+            const docTxt = (await _p5(docResp.text())).v;
+            const _bAttr = ${isStealthMode ? `_dx(${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba3|${mangleSeed}`).a)},${escapeInlineJson(encodeXorAscii("data-ps-boot", `ba3|${mangleSeed}`).b)})` : '"data-ps-boot"'};
+            const idx = typeof docTxt === "string" ? docTxt.indexOf(_bAttr + '="') : -1;
+            if (idx >= 0) {
+              const s = idx + _bAttr.length + 2;
+              const e = docTxt.indexOf('"', s);
+              const parsed = e > s ? decodeBootB64(docTxt.slice(s, e)) : null;
+              if (parsed && parsed.bootToken && (!parsed.exp || parsed.exp > _dateNow() + 2000)) {
+                const out = _objCreate(null);
+                out.boot = parsed;
+                out.fromStamped = true;
+                return out;
+              }
+            }
+          }
+        } catch {}
+      }
       throw new _Error(${isStealthMode ? '"E_INIT"' : '"PROXYSNARE_BOOT_DISABLED"'});` : `
       if (!origFetch) throw new _Error("PROXYSNARE_FETCH_UNAVAILABLE");
       const bootInit = _objCreate(null);
@@ -5505,6 +5563,8 @@ function buildBrowserGuardScript({
           let bootRes = await acquireBootChallenge(hsSig);
           let boot = bootRes.boot;
           const fromStamped = bootRes.fromStamped;
+          let hsDispatched = false;
+          try {
           _pd();
           if (FAIL_CLOSED_ON_TAMPER && checkSubtleIdentityFast()) {
             throw new _Error(${isStealthMode ? '"E_GT"' : '"PROXYSNARE_GUARD_TAMPERED"'});
@@ -5567,6 +5627,7 @@ function buildBrowserGuardScript({
             hsInit.body = _ra(_jsonStringify, JSON, [hsPayload]);
             if (hsSig) hsInit.signal = hsSig;
             rec.phase = "hs";
+            hsDispatched = true;
             const resp = (await _p5(origFetch(BASE + "/handshake", hsInit))).v;
             const resObj = _objCreate(null);
             resObj.resp = resp;
@@ -5604,6 +5665,9 @@ function buildBrowserGuardScript({
           const data = _ResponseJson
             ? (await _p5(_ra(_ResponseJson, resp, []))).v
             : (await _p5(resp.json())).v;
+          if (data && data.nextBoot && typeof data.nextBoot === "object" && typeof data.nextBoot.bootToken === "string") {
+            pendingBoot = data.nextBoot;
+          }
           const isCleanHsField = (v) => typeof v === "string" && v.length > 0 && _ra(_p7, v, ["|"]) < 0;
           if (
             !data ||
@@ -5702,6 +5766,12 @@ function buildBrowserGuardScript({
             state = nextState;
           }
           return true;
+          } catch (initErr) {
+            if (!hsDispatched && fromStamped && boot && (!boot.exp || boot.exp > _dateNow() + 2000) && !pendingBoot) {
+              pendingBoot = boot;
+            }
+            throw initErr;
+          }
         })();
         rec.promise = p;
         initPromise = p;
@@ -6018,6 +6088,7 @@ function buildBrowserGuardScript({
           let resp;
           try{resp=await origFetch(canonicalTargetUrl,nI);}catch(e){if(uSid&&state&&state.sessionId===uSid)state=null;throw e;}
           const rH=readRespHeaders(resp),rSt=readRespStatus(resp),rRd=readRespRedirected(resp),rTp=readRespType(resp);
+          const nbH=readHdr(rH,"X-PS-Next-Boot");if(nbH)absorbNextBootHdr(nbH);
           const rot=readHdr(rH,"X-PS-Next-Canary"),ack=readHdr(rH,"X-PS-Canary-Ack"),rehs=readHdr(rH,"X-PS-Rehandshake")==="1";
           const desync=Boolean(uSid)&&!rot&&(rSt>=500||(rSt!==403&&rSt!==429&&!ack));
           applyRotatedCanary(uSid,uSeq,rot,ack,rehs,rRd||rTp==="opaqueredirect"||rSt===0||desync);
@@ -6444,6 +6515,7 @@ function buildBrowserGuardScript({
                 canaryHandled = true; meta.inFlightSessionId = null; if (st !== 0) meta.upP = false;
                 let rehs = false, redirGet = false;
                 const respUrl = readXhrResponseUrl(inner), rotHdr = readXhrRespHdr(inner, "X-PS-Next-Canary");
+                const nbHdr = readXhrRespHdr(inner, "X-PS-Next-Boot"); if (nbHdr) absorbNextBootHdr(nbHdr);
                 if (signed) {
                   try {
                     const ack = readXhrRespHdr(inner, "X-PS-Canary-Ack");

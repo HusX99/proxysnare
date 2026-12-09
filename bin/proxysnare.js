@@ -548,7 +548,21 @@ async function main() {
       flags.threshold !== undefined ||
       flags.handshakePowBits !== undefined ||
       flags.injectGuard === false ||
-      flags.exposeDebugHeaders === false;
+      flags.exposeDebugHeaders === false ||
+      flags.trialRateLimit !== undefined ||
+      flags.hardness !== undefined ||
+      flags.maxTrialsPerWindow !== undefined ||
+      flags.baseLockoutMs !== undefined ||
+      flags.lockoutScheduleMs !== undefined ||
+      flags.banStorePath !== undefined ||
+      flags.ipHardThreshold !== undefined ||
+      flags.subnetHardThreshold !== undefined ||
+      flags.tarpitMs !== undefined ||
+      flags.stealthMode !== undefined ||
+      flags.disableBootEndpoint !== undefined ||
+      flags.disallowIframeBoot !== undefined ||
+      flags.enforceScriptFetchDest !== undefined ||
+      flags.maxRequestsPerSession !== undefined;
     if (flags.port !== undefined) plan.options.port = flags.port;
     if (flags.mode !== undefined) {
       plan.options.mode = flags.mode;
@@ -573,6 +587,22 @@ async function main() {
     }
     if (flags.trustProxy !== undefined && plan.intent === "protect") {
       plan.options.trustProxy = flags.trustProxy;
+    }
+    if (plan.intent === "protect") {
+      if (flags.hardness !== undefined) plan.options.hardness = flags.hardness;
+      if (flags.banStorePath !== undefined) plan.options.banStorePath = flags.banStorePath;
+      if (flags.lockoutScheduleMs !== undefined) plan.options.lockoutScheduleMs = flags.lockoutScheduleMs;
+      if (flags.maxTrialsPerWindow !== undefined) plan.options.maxTrialsPerWindow = flags.maxTrialsPerWindow;
+      if (flags.baseLockoutMs !== undefined) plan.options.baseLockoutMs = flags.baseLockoutMs;
+      if (flags.ipHardThreshold !== undefined) plan.options.ipHardThreshold = flags.ipHardThreshold;
+      if (flags.subnetHardThreshold !== undefined) plan.options.subnetHardThreshold = flags.subnetHardThreshold;
+      if (flags.tarpitMs !== undefined) plan.options.tarpitMs = flags.tarpitMs;
+      if (flags.trialRateLimit !== undefined) plan.options.trialRateLimit = flags.trialRateLimit;
+      if (flags.stealthMode !== undefined) plan.options.stealthMode = flags.stealthMode;
+      if (flags.disableBootEndpoint !== undefined) plan.options.disableBootEndpoint = flags.disableBootEndpoint;
+      if (flags.disallowIframeBoot !== undefined) plan.options.disallowIframeBoot = flags.disallowIframeBoot;
+      if (flags.enforceScriptFetchDest !== undefined) plan.options.enforceScriptFetchDest = flags.enforceScriptFetchDest;
+      if (flags.maxRequestsPerSession !== undefined) plan.options.maxRequestsPerSession = flags.maxRequestsPerSession;
     }
     if (hasOverrides) {
       const effHost = flags.host || "127.0.0.1";
@@ -601,6 +631,20 @@ async function main() {
         if (flags.freshnessMs !== undefined) cmdParts.push(`--freshness-ms ${flags.freshnessMs}`);
         if (flags.threshold !== undefined) cmdParts.push(`--threshold ${flags.threshold}`);
         if (flags.handshakePowBits !== undefined) cmdParts.push(`--pow-bits ${flags.handshakePowBits}`);
+        if (flags.hardness !== undefined) cmdParts.push(`--hardness ${shellQuoteCli(flags.hardness)}`);
+        if (flags.trialRateLimit) cmdParts.push("--trial-rate-limit");
+        if (flags.maxTrialsPerWindow !== undefined) cmdParts.push(`--max-trials ${flags.maxTrialsPerWindow}`);
+        if (flags.baseLockoutMs !== undefined) cmdParts.push(`--lockout-ms ${flags.baseLockoutMs}`);
+        if (flags.banStorePath !== undefined) cmdParts.push(`--ban-file ${shellQuoteCli(flags.banStorePath)}`);
+        if (flags.lockoutScheduleMs !== undefined) cmdParts.push(`--ban-schedule ${shellQuoteCli(flags.lockoutScheduleMs)}`);
+        if (flags.ipHardThreshold !== undefined) cmdParts.push(`--ip-hard-threshold ${flags.ipHardThreshold}`);
+        if (flags.subnetHardThreshold !== undefined) cmdParts.push(`--subnet-threshold ${flags.subnetHardThreshold}`);
+        if (flags.tarpitMs !== undefined) cmdParts.push(`--tarpit-ms ${flags.tarpitMs}`);
+        if (flags.stealthMode) cmdParts.push("--stealth");
+        if (flags.disableBootEndpoint) cmdParts.push("--disable-boot");
+        if (flags.disallowIframeBoot) cmdParts.push("--disallow-iframe-boot");
+        if (flags.enforceScriptFetchDest) cmdParts.push("--enforce-script-dest");
+        if (flags.maxRequestsPerSession !== undefined) cmdParts.push(`--max-requests-per-session ${flags.maxRequestsPerSession}`);
         if (flags.injectGuard === false) cmdParts.push("--no-inject");
         if (flags.exposeDebugHeaders === false) cmdParts.push("--no-debug-headers");
         plan.command = cmdParts.join(" ");

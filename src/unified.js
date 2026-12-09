@@ -122,7 +122,12 @@ function initUnifiedParts(options = {}) {
               autoBlockPage: vbMiddleware.preset.autoBlockPage,
               antiCdp: vbMiddleware.preset.antiCdp,
               allowDevTools: vbMiddleware.preset.allowDevTools,
-              blockSoftwareWebgl: Boolean(options.blockSoftwareWebgl || (options.veilbreakOptions && options.veilbreakOptions.blockSoftwareWebgl) || vbMiddleware.mode === "paranoid"),
+              blockSoftwareWebgl:
+                options.blockSoftwareWebgl !== undefined
+                  ? Boolean(options.blockSoftwareWebgl)
+                  : (options.veilbreakOptions && options.veilbreakOptions.blockSoftwareWebgl !== undefined
+                      ? Boolean(options.veilbreakOptions.blockSoftwareWebgl)
+                      : vbMiddleware.mode === "paranoid"),
               sri: vbMiddleware.preset.sri,
               unified: true,
               embedded: true,

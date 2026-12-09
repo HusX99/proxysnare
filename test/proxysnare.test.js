@@ -32442,49 +32442,54 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
     res.end("<!doctype html><html><head><meta charset='utf-8'><title>Hardened</title></head><body><div id='app'></div></body></html>");
   });
   await new Promise((r) => origin.listen(0, "127.0.0.1", r));
-  const originPort = origin.address().port;
-
-  const shield = createUnifiedShield({
-    target: `http://127.0.0.1:${originPort}`,
-    veilbreak,
-    mode: "strict",
-    bindIp: false,
-    handshakePowBits: 10,
-    requireGuardIntegrity: true,
-    requireSignedContext: true,
-    blockConsoleEval: true,
-    stealthMode: true,
-    disableBootEndpoint: true,
-    disallowIframeBoot: true,
-    enforceScriptFetchDest: true,
-    violationQuarantine: true,
-    quarantineIpHardThreshold: 3,
-    basePath: "/_s",
-    veilbreakBasePath: "/_v",
-    protectedPaths: ["/__vibeslayer/lease"],
-    secret: Buffer.alloc(32, 0x41),
-    sri: true,
-    enablePlayground: false,
-    enableVeilBreakTickets: false,
-    exposeDebugHeaders: false,
-    veilbreakOptions: { autoBlockPage: false, requireFetchMetadata: true },
-  });
-  await shield.listen(0, "127.0.0.1");
-  const port = shield.server.address().port;
-
-  const sendReq = (p, headers = {}, method = "GET", body = null) =>
-    new Promise((resolve, reject) => {
-      const r = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
-      });
-      r.on("error", reject);
-      if (body) r.write(body);
-      r.end();
+  const closeOrigin = () =>
+    new Promise((resolve) => {
+      if (typeof origin.closeAllConnections === "function") origin.closeAllConnections();
+      origin.close(() => resolve());
     });
-
+  const originPort = origin.address().port;
+  let shield = null;
   try {
+    shield = createUnifiedShield({
+      target: `http://127.0.0.1:${originPort}`,
+      veilbreak,
+      mode: "strict",
+      bindIp: false,
+      handshakePowBits: 10,
+      requireGuardIntegrity: true,
+      requireSignedContext: true,
+      blockConsoleEval: true,
+      stealthMode: true,
+      disableBootEndpoint: true,
+      disallowIframeBoot: true,
+      enforceScriptFetchDest: true,
+      violationQuarantine: true,
+      quarantineIpHardThreshold: 3,
+      basePath: "/_s",
+      veilbreakBasePath: "/_v",
+      protectedPaths: ["/__vibeslayer/lease"],
+      secret: Buffer.alloc(32, 0x41),
+      sri: true,
+      enablePlayground: false,
+      enableVeilBreakTickets: false,
+      exposeDebugHeaders: false,
+      veilbreakOptions: { autoBlockPage: false, requireFetchMetadata: true },
+    });
+    await shield.listen(0, "127.0.0.1");
+    const port = shield.server.address().port;
+
+    const sendReq = (p, headers = {}, method = "GET", body = null) =>
+      new Promise((resolve, reject) => {
+        const r = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+        });
+        r.on("error", reject);
+        if (body) r.write(body);
+        r.end();
+      });
+
     const uaA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
     const uaB = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
 
@@ -32512,10 +32517,12 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
     assert.equal(bootRes.status, 404);
     assert.equal(shield.engine.isQuarantined({ ip: "127.0.0.1", userAgent: "probe-boot-ua" }), true);
 
-    // 3) disallowIframeBoot: iframe navigation gets NO data-ps-boot; document navigation gets data-ps-boot
+    // 3) disallowIframeBoot: iframe navigation receives 200 HTML with NO data-ps-boot; document navigation gets data-ps-boot
     const hIframe = await sendReq("/", {
       "User-Agent": uaA, "Accept": "text/html", "Accept-Language": "en-US", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe",
     });
+    assert.equal(hIframe.status, 200);
+    assert.ok(hIframe.body.includes("<title>Hardened</title>"), "Iframe navigation MUST still receive origin HTML");
     assert.equal(hIframe.body.includes("data-ps-boot"), false);
 
     const hDoc = await sendReq("/", {
@@ -32561,8 +32568,8 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
     shield.engine.recordHandshakeViolation({ ip: "127.0.0.1", userAgent: "ua-rot-2", hard: true });
     assert.equal(shield.engine.isQuarantined({ ip: "127.0.0.1", userAgent: uaB }), true, "IP-wide quarantine MUST trigger after quarantineIpHardThreshold hard strikes");
   } finally {
-    await shield.close();
-    origin.close();
+    if (shield) await shield.close().catch(() => {});
+    await closeOrigin();
   }
 });
 
@@ -32618,12 +32625,13 @@ test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRe
   assert.equal(ev1.nextCanary, null, "Burned single-use session MUST NOT rotate nextCanary");
 
   // Second request on the same session MUST be rejected (session was burned!)
+  const ts2 = String(Date.now());
   const proof2 = singleEng.signRequest({
     sessionKeyHex: sess1.sessionKeyHex,
     method: "POST",
     pathWithQuery: "/__vibeslayer/lease",
     seq: 2,
-    ts: String(Date.now()),
+    ts: ts2,
     nonce: "single_nonce_002",
     canary: sess1.canary,
     bodyBytes: Buffer.from("{}"),
@@ -32638,7 +32646,7 @@ test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRe
       "sec-fetch-dest": "empty",
       "x-ps-session": sess1.sessionId,
       "x-ps-seq": "2",
-      "x-ps-ts": String(Date.now()),
+      "x-ps-ts": ts2,
       "x-ps-nonce": "single_nonce_002",
       "x-ps-canary": sess1.canary,
       "x-ps-proof": proof2,
@@ -32659,45 +32667,51 @@ test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRe
     res.end("<!doctype html><html><head><title>R2</title></head><body><div id='app'></div></body></html>");
   });
   await new Promise((r) => origin.listen(0, "127.0.0.1", r));
-  const shield = createUnifiedShield({
-    target: `http://127.0.0.1:${origin.address().port}`,
-    veilbreak,
-    mode: "strict",
-    basePath: "/_s",
-    veilbreakBasePath: "/_v",
-    protectedPaths: ["/__vibeslayer/lease"],
-    trustProxy: ["127.0.0.1"],
-    secret: "round2-unified-hardening-secret-32b!",
-    sri: true,
-    handshakePowBits: 8,
-    stealthMode: true,
-    disableBootEndpoint: true,
-    disallowIframeBoot: true,
-    enforceScriptFetchDest: true,
-    requireScriptReferer: true,
-    requireScriptSecChUa: true,
-    scriptPaths: ["/__vibeslayer/loader.js"],
-    maxRequestsPerSession: 1,
-    violationQuarantine: true,
-    trialRateLimit: { uaLockoutThreshold: 2, ipHardThreshold: 3, maxTrialsPerWindow: 5, lockoutScheduleMs: [30_000, 120_000] },
-    exposeDebugHeaders: false,
-    veilbreakOptions: { autoBlockPage: false, requireFetchMetadata: true },
-  });
-  await shield.listen(0, "127.0.0.1");
-  const port = shield.server.address().port;
-
-  const sendReq = (p, headers = {}, method = "GET") =>
-    new Promise((resolve, reject) => {
-      const r = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
-        const ch = [];
-        res.on("data", (c) => ch.push(c));
-        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(ch).toString("utf8") }));
-      });
-      r.on("error", reject);
-      r.end();
+  const closeOrigin = () =>
+    new Promise((resolve) => {
+      if (typeof origin.closeAllConnections === "function") origin.closeAllConnections();
+      origin.close(() => resolve());
     });
-
+  let shield = null;
   try {
+    shield = createUnifiedShield({
+      target: `http://127.0.0.1:${origin.address().port}`,
+      veilbreak,
+      mode: "strict",
+      basePath: "/_s",
+      veilbreakBasePath: "/_v",
+      protectedPaths: ["/__vibeslayer/lease"],
+      trustProxy: ["127.0.0.1"],
+      secret: "round2-unified-hardening-secret-32b!",
+      sri: true,
+      handshakePowBits: 8,
+      stealthMode: true,
+      disableBootEndpoint: true,
+      disallowIframeBoot: true,
+      enforceScriptFetchDest: true,
+      requireScriptReferer: true,
+      requireScriptSecChUa: true,
+      scriptPaths: ["/__vibeslayer/loader.js"],
+      maxRequestsPerSession: 1,
+      violationQuarantine: true,
+      trialRateLimit: { uaLockoutThreshold: 2, ipHardThreshold: 3, maxTrialsPerWindow: 5, lockoutScheduleMs: [30_000, 120_000] },
+      exposeDebugHeaders: false,
+      veilbreakOptions: { autoBlockPage: false, requireFetchMetadata: true },
+    });
+    await shield.listen(0, "127.0.0.1");
+    const port = shield.server.address().port;
+
+    const sendReq = (p, headers = {}, method = "GET") =>
+      new Promise((resolve, reject) => {
+        const r = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
+          const ch = [];
+          res.on("data", (c) => ch.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(ch).toString("utf8") }));
+        });
+        r.on("error", reject);
+        r.end();
+      });
+
     const chromeUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
     const ffUa = "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
     const hostHdr = `127.0.0.1:${port}`;
@@ -32762,12 +32776,13 @@ test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRe
     });
     assert.equal(curlNoCh.status, 403, "Spoofed Chrome HTTPS script request missing Sec-CH-UA MUST be blocked");
 
-    // Honeytrap endpoints (/_s/init, /_v/health, /__proxysnare/boot) return 404 AND trigger IP-wide lockout!
+    // Honeytrap endpoints (/_s/init, /_v/health, /__proxysnare/boot) return 404 AND trigger IP-wide lockout on the 3rd strike!
     const h1 = await sendReq("/_s/init", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-1" });
     const h2 = await sendReq("/_v/health", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-2" });
-    const h3 = await sendReq("/__proxysnare/boot", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-3" });
     assert.equal(h1.status, 404);
     assert.equal(h2.status, 404);
+    assert.equal(shield.engine.isQuarantined({ ip: "203.0.113.99", userAgent: chromeUa }), false, "IP MUST NOT lock out before the 3rd honeytrap strike");
+    const h3 = await sendReq("/__proxysnare/boot", { Host: hostHdr, "X-Forwarded-For": "203.0.113.99", "User-Agent": "probe-3" });
     assert.equal(h3.status, 404);
     assert.equal(shield.engine.isQuarantined({ ip: "203.0.113.99", userAgent: chromeUa }), true, "3 honeytrap probes MUST trigger IP-wide lockout across all UAs!");
 
@@ -32780,8 +32795,8 @@ test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRe
     });
     assert.equal(blockedAfterTrap.status, 403, "IP-locked client MUST be blocked on scriptPaths even with valid headers");
   } finally {
-    await shield.close();
-    origin.close();
+    if (shield) await shield.close().catch(() => {});
+    await closeOrigin();
   }
 });
 
@@ -32886,11 +32901,24 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
     rl2.recordFailure({ ip: "2001:db8:abcd:3::3", userAgent: "v6-c", hard: true, reason: "SW", now: now + 200 });
     assert.equal(rl2.check({ ip: "2001:db8:abcd:ffff::9", userAgent: "v6-d", now: now + 300 }).scope, "subnet");
 
-    // Unban removes persisted IP ban
-    rl2.unban({ ip: "198.51.100.10" });
+    // Verify tier-2 ban persisted to disk BEFORE unbanning, then verify unban persists across reload!
     rl2.flush();
+    const rl2Verify = createTrialRateLimiter({ hardness: "hardened", persistPath: banFile, persistDebounceMs: 0 });
+    assert.equal(rl2Verify.check({ ip: "198.51.100.10", userAgent: "fresh-ua", now: tAfter1 + 1000 }).blocked, true, "Tier-2 ban MUST be persisted on disk before unban");
+    rl2Verify.unban({ ip: "198.51.100.10" });
+    rl2Verify.flush();
     const rl3 = createTrialRateLimiter({ hardness: "hardened", persistPath: banFile, persistDebounceMs: 0 });
     assert.equal(rl3.check({ ip: "198.51.100.10", userAgent: "fresh-ua", now: tAfter1 + 1000 }).allowed, true);
+
+    // IPv6 /48 compressed/expanded canonicalization & private IPv4 exclusion
+    const { extractSubnetKey } = require("../src/rate-limit.js");
+    assert.equal(extractSubnetKey("2001:db8::1"), "2001:db8:0::/48");
+    assert.equal(extractSubnetKey("2001:0db8:0000:0000:0000:0000:0000:0001"), "2001:db8:0::/48");
+    assert.equal(extractSubnetKey("2001:db8:1::5"), "2001:db8:1::/48");
+    assert.equal(extractSubnetKey("::2"), "0:0:0::/48");
+    assert.equal(extractSubnetKey("192.168.10.2"), "");
+    assert.equal(extractSubnetKey("172.16.0.5"), "");
+    assert.equal(extractSubnetKey("169.254.1.1"), "");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

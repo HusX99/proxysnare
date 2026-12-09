@@ -1141,7 +1141,13 @@ function createProxySnareEngine(options = {}) {
     const normIp = normalizeIp(ip);
     const uaHash = sha256Hex(userAgent || "");
     const exp = now + bootTokenTtlMs;
-    const effDifficulty = rateLimiter ? rateLimiter.computePowBits(handshakePowBits, { ip: normIp, userAgent, now }) : handshakePowBits;
+    let effDifficulty = handshakePowBits;
+    if (rateLimiter) {
+      const dynDiff = rateLimiter.computePowBits(handshakePowBits, { ip: normIp, userAgent, now });
+      if (Number.isInteger(dynDiff) && dynDiff >= 0 && dynDiff <= 24) {
+        effDifficulty = dynDiff;
+      }
+    }
     const sealed = Buffer.from(
       JSON.stringify({ c: challenge, d: effDifficulty, e: exp, i: normIp, u: uaHash }),
       "utf8"
@@ -1185,7 +1191,14 @@ function createProxySnareEngine(options = {}) {
     let rec;
     try {
       const parsed = JSON.parse(Buffer.from(sealed, "base64url").toString("utf8"));
-      if (!parsed || typeof parsed.c !== "string" || typeof parsed.e !== "number" || typeof parsed.d !== "number") {
+      if (
+        !parsed ||
+        typeof parsed.c !== "string" ||
+        typeof parsed.e !== "number" ||
+        !Number.isInteger(parsed.d) ||
+        parsed.d < 0 ||
+        parsed.d > 24
+      ) {
         return { ok: false, error: "BOOT_TOKEN_INVALID" };
       }
       rec = {
@@ -1766,7 +1779,7 @@ function createProxySnareEngine(options = {}) {
         flag("REPEATER_BODY_OR_PATH_TAMPERED", 10, "Malformed Proof-of-Freshness header syntax");
       } else {
         const sess = sessions.get(psSid);
-        if (!sess || sess.exp <= now) {
+        if (!sess || sess.exp <= now || sess.retired) {
           flag("REPEATER_UNKNOWN_OR_EXPIRED_SESSION", 8, "Proof references unknown or expired session");
           rehandshakeRecommended = true;
         } else {
@@ -1948,7 +1961,8 @@ function createProxySnareEngine(options = {}) {
                   uaHash: sess.uaHash,
                   ip: sess.ip,
                   origin: sess.origin,
-                  exp: 0,
+                  exp: sess.exp,
+                  retired: true,
                   journalExhausted: true,
                 };
                 Object.defineProperty(pendingAdvance, "_expectedPrev", {
@@ -2049,6 +2063,7 @@ function createProxySnareEngine(options = {}) {
       exp: rec.exp,
       ...(rec.journalSteps ? { journalSteps: rec.journalSteps } : {}),
       ...(rec.journalExhausted ? { journalExhausted: true } : {}),
+      ...(rec.retired ? { retired: true } : {}),
     };
   }
 
@@ -2088,6 +2103,7 @@ function createProxySnareEngine(options = {}) {
       exp: snap.exp,
       journalSteps: Number.isSafeInteger(snap.journalSteps) && snap.journalSteps > 0 ? snap.journalSteps : 0,
       journalExhausted: Boolean(snap.journalExhausted),
+      ...(snap.retired ? { retired: true } : {}),
     });
     return true;
   }

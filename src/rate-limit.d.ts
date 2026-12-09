@@ -37,7 +37,7 @@ export function normalizeHardnessLevel(level?: string, fallback?: HardnessLevel)
 export function parseScheduleMs(raw: string | readonly number[] | null | undefined): readonly number[] | null;
 export function resolveHardnessProfile(
   level?: HardnessLevel | string,
-  overrides?: Partial<Omit<HardnessProfile, "level">> & { lockoutScheduleMs?: string | readonly number[] }
+  overrides?: Partial<Omit<HardnessProfile, "level" | "lockoutScheduleMs">> & { lockoutScheduleMs?: string | readonly number[] }
 ): HardnessProfile;
 export function extractSubnetKey(ip: string): string;
 

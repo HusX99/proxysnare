@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 
 const DEFAULT_LOCKOUT_SCHEDULE_MS = Object.freeze([
@@ -250,27 +251,107 @@ function resolveHardnessProfile(level = "standard", overrides = {}) {
   return Object.freeze(merged);
 }
 
+function parseIpv6Hextets(raw) {
+  let s = String(raw || "").trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (!net.isIPv6(s)) return null;
+  const v4Match = s.match(/^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (v4Match && net.isIPv4(v4Match[2])) {
+    const o = v4Match[2].split(".").map(Number);
+    const h1 = ((o[0] << 8) | o[1]).toString(16);
+    const h2 = ((o[2] << 8) | o[3]).toString(16);
+    s = `${v4Match[1]}${h1}:${h2}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").map((x) => parseInt(x, 16)) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").map((x) => parseInt(x, 16)) : [];
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+}
+
+function formatCanonicalIpv6(hextets) {
+  if (
+    hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 &&
+    hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0xffff
+  ) {
+    return `${(hextets[6] >> 8) & 255}.${hextets[6] & 255}.${(hextets[7] >> 8) & 255}.${hextets[7] & 255}`;
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i++) {
+    if (hextets[i] === 0) {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen < 2) return hextets.map((h) => h.toString(16)).join(":");
+  const pre = hextets.slice(0, bestStart).map((h) => h.toString(16)).join(":");
+  const post = hextets.slice(bestStart + bestLen).map((h) => h.toString(16)).join(":");
+  return `${pre}::${post}`;
+}
+
+function parseAddressKeys(ip) {
+  const raw = String(ip || "127.0.0.1").trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (!raw) return { normIp: "127.0.0.1", subnet: "" };
+  if (net.isIPv4(raw)) {
+    const o = raw.split(".").map(Number);
+    const isLocal =
+      o[0] === 0 ||
+      o[0] === 10 ||
+      o[0] === 127 ||
+      (o[0] === 169 && o[1] === 254) ||
+      (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
+      (o[0] === 192 && o[1] === 168);
+    return { normIp: raw, subnet: isLocal ? "" : `${o[0]}.${o[1]}.${o[2]}.0/24` };
+  }
+  const hextets = parseIpv6Hextets(raw);
+  if (hextets) {
+    const canonical = formatCanonicalIpv6(hextets);
+    if (net.isIPv4(canonical)) return parseAddressKeys(canonical);
+    const isZeroOrLoopback =
+      hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 &&
+      hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0 &&
+      hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1);
+    const subnet = isZeroOrLoopback
+      ? ""
+      : `${hextets[0].toString(16)}:${hextets[1].toString(16)}:${hextets[2].toString(16)}::/48`;
+    return { normIp: canonical, subnet };
+  }
+  return { normIp: raw.startsWith("::ffff:") ? raw.slice(7) : raw, subnet: "" };
+}
+
 function normalizeIpKey(ip) {
-  const raw = String(ip || "127.0.0.1").trim().toLowerCase();
-  if (!raw) return "127.0.0.1";
-  return raw.startsWith("::ffff:") ? raw.slice(7) : raw;
+  return parseAddressKeys(ip).normIp;
 }
 
 function extractSubnetKey(ip) {
-  const norm = normalizeIpKey(ip);
-  // IPv4 -> /24
-  const v4 = norm.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/);
-  if (v4) {
-    if (v4[1] === "127" || v4[1] === "10") return ""; // Never subnet-ban loopback/local
-    return `${v4[1]}.${v4[2]}.${v4[3]}.0/24`;
+  return parseAddressKeys(ip).subnet;
+}
+
+function normalizePersistedSubnetKey(rawKey) {
+  const k = String(rawKey || "").trim().toLowerCase();
+  if (!k) return "";
+  if (k.endsWith("/24")) {
+    const addr = k.slice(0, -3);
+    return net.isIPv4(addr) ? extractSubnetKey(addr) || k : k;
   }
-  // IPv6 -> /48 (first 3 hextets)
-  if (norm.includes(":")) {
-    if (norm === "::1") return "";
-    const parts = norm.split(":").filter((p) => p.length > 0);
-    if (parts.length >= 3) return `${parts[0]}:${parts[1]}:${parts[2]}::/48`;
+  if (k.endsWith("/48")) {
+    const addr = k.slice(0, -3);
+    const h = parseIpv6Hextets(addr);
+    if (h) return `${h[0].toString(16)}:${h[1].toString(16)}:${h[2].toString(16)}::/48`;
   }
-  return "";
+  return k;
 }
 
 function hashUaKey(ua) {
@@ -360,6 +441,7 @@ function createTrialRateLimiter(options = {}) {
   let totalLockouts = 0;
   let persistTimer = null;
   let dirty = false;
+  let persistRetryMs = 0;
 
   function serializeState(now = Date.now()) {
     const outIpBans = [];
@@ -384,21 +466,38 @@ function createTrialRateLimiter(options = {}) {
     });
   }
 
+  function schedulePersistRetry() {
+    if (!persistPath || !dirty || persistTimer) return;
+    persistRetryMs = persistRetryMs ? Math.min(60_000, persistRetryMs * 2) : Math.max(250, persistDebounceMs);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      flush();
+    }, persistRetryMs);
+    if (typeof persistTimer.unref === "function") persistTimer.unref();
+  }
+
   function flush(now = Date.now()) {
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
     if (!persistPath || !dirty) return false;
+    let tmp = "";
     try {
       const dir = path.dirname(persistPath);
       if (dir && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const tmp = `${persistPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+      tmp = `${persistPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
       fs.writeFileSync(tmp, serializeState(now), { encoding: "utf8", mode: 0o600 });
       fs.renameSync(tmp, persistPath);
+      tmp = "";
       dirty = false;
+      persistRetryMs = 0;
       return true;
     } catch {
+      if (tmp) {
+        try { fs.unlinkSync(tmp); } catch {}
+      }
+      schedulePersistRetry();
       return false;
     }
   }
@@ -425,23 +524,33 @@ function createTrialRateLimiter(options = {}) {
           if (Array.isArray(parsed.ipBans)) {
             for (const item of parsed.ipBans) {
               if (Array.isArray(item) && typeof item[0] === "string" && item[1] && item[1].exp > now) {
-                ipBans.set(item[0], {
-                  exp: Number(item[1].exp),
-                  tier: posInt(item[1].tier, 1, 1, 100),
-                  reason: String(item[1].reason || "IP_TRIAL_LOCKOUT").slice(0, 120),
-                  hits: posInt(item[1].hits, 0, 0, 1_000_000),
-                });
+                const nk = normalizeIpKey(item[0]);
+                const exp = Number(item[1].exp);
+                const prev = ipBans.get(nk);
+                if (!prev || exp > prev.exp) {
+                  ipBans.set(nk, {
+                    exp,
+                    tier: Math.max(prev ? prev.tier : 1, posInt(item[1].tier, 1, 1, 100)),
+                    reason: String(item[1].reason || "IP_TRIAL_LOCKOUT").slice(0, 120),
+                    hits: posInt(item[1].hits, 0, 0, 1_000_000),
+                  });
+                }
               }
             }
           }
           if (Array.isArray(parsed.ipState)) {
             for (const item of parsed.ipState) {
               if (Array.isArray(item) && typeof item[0] === "string" && item[1] && item[1].exp > now) {
-                ipState.set(item[0], {
-                  hardStrikes: posInt(item[1].hardStrikes, 0, 0, 10_000),
-                  trials: posInt(item[1].trials, 0, 0, 100_000),
-                  tier: posInt(item[1].tier, 0, 0, 100),
-                  exp: Number(item[1].exp),
+                const nk = normalizeIpKey(item[0]);
+                const exp = Number(item[1].exp);
+                const trialExp = Number.isFinite(Number(item[1].trialExp)) ? Number(item[1].trialExp) : Math.min(exp, now + windowMs);
+                const prev = ipState.get(nk);
+                ipState.set(nk, {
+                  hardStrikes: Math.max(prev ? prev.hardStrikes : 0, posInt(item[1].hardStrikes, 0, 0, 10_000)),
+                  trials: Math.max(prev ? prev.trials : 0, posInt(item[1].trials, 0, 0, 100_000)),
+                  tier: Math.max(prev ? prev.tier : 0, posInt(item[1].tier, 0, 0, 100)),
+                  exp: Math.max(prev ? prev.exp : 0, exp),
+                  trialExp: Math.max(prev ? prev.trialExp : 0, trialExp),
                 });
               }
             }
@@ -449,21 +558,33 @@ function createTrialRateLimiter(options = {}) {
           if (Array.isArray(parsed.subnetBans)) {
             for (const item of parsed.subnetBans) {
               if (Array.isArray(item) && typeof item[0] === "string" && item[1] && item[1].exp > now) {
-                subnetBans.set(item[0], {
-                  exp: Number(item[1].exp),
-                  tier: posInt(item[1].tier, 1, 1, 100),
-                  reason: String(item[1].reason || "SUBNET_QUARANTINE").slice(0, 120),
-                });
+                const sk = normalizePersistedSubnetKey(item[0]);
+                const exp = Number(item[1].exp);
+                const prev = subnetBans.get(sk);
+                if (sk && (!prev || exp > prev.exp)) {
+                  subnetBans.set(sk, {
+                    exp,
+                    tier: Math.max(prev ? prev.tier : 1, posInt(item[1].tier, 1, 1, 100)),
+                    reason: String(item[1].reason || "SUBNET_QUARANTINE").slice(0, 120),
+                  });
+                }
               }
             }
           }
           if (Array.isArray(parsed.subnetOffenders)) {
             for (const item of parsed.subnetOffenders) {
               if (Array.isArray(item) && typeof item[0] === "string" && item[1] && item[1].exp > now && Array.isArray(item[1].ips)) {
-                subnetOffenders.set(item[0], {
-                  ips: new Set(item[1].ips.filter((x) => typeof x === "string")),
-                  tier: posInt(item[1].tier, 0, 0, 100),
-                  exp: Number(item[1].exp),
+                const sk = normalizePersistedSubnetKey(item[0]);
+                if (!sk) continue;
+                const prev = subnetOffenders.get(sk);
+                const ips = prev ? new Set(prev.ips) : new Set();
+                for (const rawIp of item[1].ips) {
+                  if (typeof rawIp === "string") ips.add(normalizeIpKey(rawIp));
+                }
+                subnetOffenders.set(sk, {
+                  ips,
+                  tier: Math.max(prev ? prev.tier : 0, posInt(item[1].tier, 0, 0, 100)),
+                  exp: Math.max(prev ? prev.exp : 0, Number(item[1].exp)),
                 });
               }
             }
@@ -473,12 +594,31 @@ function createTrialRateLimiter(options = {}) {
     } catch {}
   }
 
-  function pruneMap(map, now) {
-    if (map.size < maxEntries) return;
+  function reclaimExpired(map, now) {
     for (const [k, v] of map) {
       if (!v || v.exp <= now) map.delete(k);
-      else break;
     }
+  }
+
+  function ensureBanCapacity(map, key, now) {
+    if (map.has(key) || map.size < maxEntries) return true;
+    reclaimExpired(map, now);
+    if (map.size < maxEntries) return true;
+    let soonestKey = null;
+    let soonestExp = Infinity;
+    for (const [k, v] of map) {
+      if (v && v.exp < soonestExp) {
+        soonestExp = v.exp;
+        soonestKey = k;
+      }
+    }
+    if (soonestKey !== null) map.delete(soonestKey);
+    return true;
+  }
+
+  function pruneMap(map, now) {
+    if (map.size < maxEntries) return;
+    reclaimExpired(map, now);
     if (map.size >= maxEntries) {
       const drop = map.size - Math.floor(maxEntries * 0.85);
       let n = 0;
@@ -495,9 +635,8 @@ function createTrialRateLimiter(options = {}) {
   }
 
   function keysFor(ip, userAgent) {
-    const normIp = normalizeIpKey(ip);
+    const { normIp, subnet } = parseAddressKeys(ip);
     const uaHash = hashUaKey(userAgent);
-    const subnet = extractSubnetKey(normIp);
     return { normIp, uaHash, uaKey: `${normIp}|${uaHash}`, subnet };
   }
 
@@ -511,9 +650,9 @@ function createTrialRateLimiter(options = {}) {
           ipBan.hits = (ipBan.hits || 0) + 1;
           const capExp = now + schedule[schedule.length - 1];
           const prevExp = ipBan.exp;
-          ipBan.exp = Math.min(capExp, ipBan.exp + banHitExtendMs);
+          ipBan.exp = Math.max(prevExp, Math.min(capExp, prevExp + banHitExtendMs));
           extendedByMs = Math.max(0, ipBan.exp - prevExp);
-          schedulePersist();
+          if (extendedByMs > 0) schedulePersist();
         }
         return {
           allowed: false,
@@ -575,9 +714,11 @@ function createTrialRateLimiter(options = {}) {
     }
 
     const uRec = uaState.get(uaKey);
-    const uaStrikes = uRec && uRec.exp > now ? uRec.strikes : 0;
+    const uaTrialAlive = Boolean(uRec && (uRec.trialExp ?? uRec.exp) > now);
+    const uaStrikes = uaTrialAlive ? uRec.strikes : 0;
     const iRec = ipState.get(normIp);
-    const ipTrials = iRec && iRec.exp > now ? iRec.trials : 0;
+    const ipTrialAlive = Boolean(iRec && (iRec.trialExp ?? iRec.exp) > now);
+    const ipTrials = ipTrialAlive ? iRec.trials : 0;
     const ipTier = iRec && iRec.exp > now ? iRec.tier : 0;
     const extraPowBits =
       uaStrikes > 0
@@ -620,42 +761,50 @@ function createTrialRateLimiter(options = {}) {
     totalFailures += 1;
     const { normIp, uaHash, uaKey, subnet } = keysFor(ip, userAgent);
     pruneMap(uaState, now);
-    pruneMap(uaBans, now);
+    reclaimExpired(uaBans, now);
     pruneMap(ipState, now);
-    pruneMap(ipBans, now);
+    reclaimExpired(ipBans, now);
     pruneMap(subnetOffenders, now);
-    pruneMap(subnetBans, now);
+    reclaimExpired(subnetBans, now);
 
     const w = posInt(weight, hard ? 2 : 1, 1, 100);
 
     const prevU = uaState.get(uaKey);
-    const activeU = prevU && prevU.exp > now;
-    const nextUaStrikes = (activeU ? prevU.strikes : 0) + w;
-    const nextUaTrials = (activeU ? prevU.trials : 0) + 1;
-    let nextUaTier = activeU ? prevU.tier : 0;
+    const activeUTier = Boolean(prevU && prevU.exp > now);
+    const activeUTrial = Boolean(prevU && (prevU.trialExp ?? prevU.exp) > now);
+    let nextUaStrikes = (activeUTrial ? prevU.strikes : 0) + w;
+    let nextUaTrials = (activeUTrial ? prevU.trials : 0) + 1;
+    let nextUaTier = activeUTier ? prevU.tier : 0;
 
     const prevI = ipState.get(normIp);
-    const activeI = prevI && prevI.exp > now;
-    const nextIpHard = (activeI ? prevI.hardStrikes : 0) + (hard ? 1 : 0);
-    const nextIpTrials = (activeI ? prevI.trials : 0) + 1;
-    let nextIpTier = activeI ? prevI.tier : 0;
+    const activeITier = Boolean(prevI && prevI.exp > now);
+    const activeITrial = Boolean(prevI && (prevI.trialExp ?? prevI.exp) > now);
+    let nextIpHard = (activeITrial ? prevI.hardStrikes : 0) + (hard ? 1 : 0);
+    let nextIpTrials = (activeITrial ? prevI.trials : 0) + 1;
+    let nextIpTier = activeITier ? prevI.tier : 0;
 
     let blocked = false;
     let scope = "none";
     let tier = 0;
     let lockoutMs = 0;
+    const reportedUaStrikes = nextUaStrikes;
+    const reportedIpTrials = nextIpTrials;
 
     // Repeat-offender escalation: once an IP has already been banned within `banMemoryMs`,
     // ANY subsequent hard failure escalates immediately to the next lockout tier.
+    // Counters are cleared for the locked-out scope while `tier` is retained as long-term memory.
     if (nextIpHard >= ipHardThreshold || nextIpTrials >= maxTrialsPerWindow || (hard && nextIpTier > 0)) {
       nextIpTier += 1;
       lockoutMs = lockoutDurationForTier(nextIpTier);
+      ensureBanCapacity(ipBans, normIp, now);
       ipBans.delete(normIp);
       ipBans.set(normIp, { exp: now + lockoutMs, tier: nextIpTier, reason, hits: 0 });
       blocked = true;
       scope = "ip";
       tier = nextIpTier;
       totalLockouts += 1;
+      nextIpHard = 0;
+      nextIpTrials = 0;
 
       if (subnetHardThreshold > 0 && subnet && hard) {
         const prevS = subnetOffenders.get(subnet);
@@ -669,6 +818,7 @@ function createTrialRateLimiter(options = {}) {
         if (sRec.ips.size >= subnetHardThreshold) {
           sRec.tier += 1;
           const sLock = lockoutDurationForTier(sRec.tier);
+          ensureBanCapacity(subnetBans, subnet, now);
           subnetBans.delete(subnet);
           subnetBans.set(subnet, { exp: now + sLock, tier: sRec.tier, reason: `SUBNET:${reason}` });
           scope = "subnet";
@@ -680,20 +830,24 @@ function createTrialRateLimiter(options = {}) {
     } else if (nextUaStrikes >= uaLockoutThreshold) {
       nextUaTier += 1;
       lockoutMs = lockoutDurationForTier(nextUaTier);
+      ensureBanCapacity(uaBans, uaKey, now);
       uaBans.delete(uaKey);
       uaBans.set(uaKey, { exp: now + lockoutMs, tier: nextUaTier, reason });
       blocked = true;
       scope = "ua";
       tier = nextUaTier;
       totalLockouts += 1;
+      nextUaStrikes = 0;
+      nextUaTrials = 0;
     }
 
     const stateTtl = Math.max(windowMs, lockoutMs * 2);
     const ipStateTtl = Math.max(stateTtl, nextIpTier > 0 ? banMemoryMs : windowMs);
+    const trialExp = now + windowMs;
     uaState.delete(uaKey);
-    uaState.set(uaKey, { strikes: nextUaStrikes, trials: nextUaTrials, tier: nextUaTier, exp: now + stateTtl });
+    uaState.set(uaKey, { strikes: nextUaStrikes, trials: nextUaTrials, tier: nextUaTier, exp: now + stateTtl, trialExp });
     ipState.delete(normIp);
-    ipState.set(normIp, { hardStrikes: nextIpHard, trials: nextIpTrials, tier: nextIpTier, exp: now + ipStateTtl });
+    ipState.set(normIp, { hardStrikes: nextIpHard, trials: nextIpTrials, tier: nextIpTier, exp: now + ipStateTtl, trialExp });
     if (nextIpTier > 0 || hard) schedulePersist();
 
     if (blocked && onLockout) {
@@ -706,8 +860,8 @@ function createTrialRateLimiter(options = {}) {
           tier,
           lockoutMs,
           reason,
-          uaStrikes: nextUaStrikes,
-          ipStrikes: nextIpTrials,
+          uaStrikes: reportedUaStrikes,
+          ipStrikes: reportedIpTrials,
         });
       } catch {}
     }
@@ -719,8 +873,8 @@ function createTrialRateLimiter(options = {}) {
       tier,
       lockoutMs,
       retryAfterMs: lockoutMs,
-      uaStrikes: nextUaStrikes,
-      ipStrikes: nextIpTrials,
+      uaStrikes: reportedUaStrikes,
+      ipStrikes: reportedIpTrials,
     };
   }
 
