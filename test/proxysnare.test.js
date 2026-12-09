@@ -33112,6 +33112,17 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(cRebind.ticket.uaHash, "ios-ig-ua");
   assert.equal(rebindStore.consumeScript(tMeta.ticketId, { ip: "205.147.17.29", uaHash: "ios-ig-ua", allowRebind: true }).reason, "SCRIPT_TICKET_REUSED");
 
+  // Ticket difficulty: explicit 0 MUST remain 0 (zero-PoW verified cross-route sessions), while omitted/invalid/negative defaults to 14
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: 0 }).difficulty, 0);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: undefined }).difficulty, 14);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: null }).difficulty, 14);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: "" }).difficulty, 14);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: "   " }).difficulty, 14);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: -5 }).difficulty, 14);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: Number.NaN }).difficulty, 14);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: 4 }).difficulty, 8);
+  assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: 30 }).difficulty, 22);
+
   // 4) Engine hardness option & CLI help flags check
   const engHard = createProxySnareEngine({ secret: Buffer.alloc(32, 0x42), hardness: "hardened" });
   assert.ok(engHard.rateLimiter);

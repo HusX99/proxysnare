@@ -285,6 +285,16 @@ function createPolymorphicTicketStore({
       10 + (rb[9] % 70),
     ];
     const expectedSvgLen = computeExpectedBezierLen(bz);
+    const isBlankStr = typeof difficulty === "string" && difficulty.trim() === "";
+    const rawDiff =
+      difficulty === undefined || difficulty === null || isBlankStr || typeof difficulty === "boolean"
+        ? 14
+        : Number(difficulty);
+    const normDiff = !Number.isFinite(rawDiff) || rawDiff < 0
+      ? 14
+      : rawDiff === 0
+        ? 0
+        : Math.max(8, Math.min(22, Math.floor(rawDiff)));
     const rec = {
       ticketId,
       hsId,
@@ -294,7 +304,7 @@ function createPolymorphicTicketStore({
       teleKey,
       powPrefix,
       challenge,
-      difficulty: Math.max(8, Math.min(22, Math.floor(Number(difficulty) || 14))),
+      difficulty: normDiff,
       xorKey,
       wireKeys,
       varPrefix,
