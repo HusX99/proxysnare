@@ -4,21 +4,22 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const http = require("node:http");
-const vm = require("node:vm");
+const rawVm = require("node:vm");
 const { MessageChannel } = require("node:worker_threads");
 const zlib = require("node:zlib");
 const path = require("node:path");
 
 // Runs a VM microtask from a fresh libuv MessageChannel turn so C++ drains V8 microtasks
 // directly without Node's JS processTicksAndRejections frame leaking onto the V8 stack.
-function runCleanVmMicrotask(ctx, code, filename) {
+function runCleanVmMicrotask(ctx, code, optsOrFilename) {
   return new Promise((resolve, reject) => {
     const mc = new MessageChannel();
     mc.port1.onmessage = () => {
       mc.port1.close();
       mc.port2.close();
       try {
-        Promise.resolve(vm.runInContext(code, ctx, filename ? { filename } : undefined)).then(resolve, reject);
+        const opts = typeof optsOrFilename === "string" ? { filename: optsOrFilename } : optsOrFilename;
+        Promise.resolve(rawVm.runInContext(code, ctx, opts)).then(resolve, reject);
       } catch (e) {
         reject(e);
       }
@@ -26,6 +27,22 @@ function runCleanVmMicrotask(ctx, code, filename) {
     mc.port2.postMessage(0);
   });
 }
+
+// Route top-level `Promise.resolve().then(...)` VM microtask simulations through a fresh
+// MessageChannel turn so Node's JS task_queues/timers frames never pollute simulated browser stacks.
+const vm = new Proxy(rawVm, {
+  get(target, prop, receiver) {
+    if (prop === "runInContext") {
+      return function runInContextClean(code, ctx, opts) {
+        if (typeof code === "string" && /^\s*Promise\.resolve\(\)\.then\s*\(/.test(code)) {
+          return runCleanVmMicrotask(ctx, code, opts);
+        }
+        return target.runInContext(code, ctx, opts);
+      };
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+});
 
 const {
   SECURITY_PRESETS,
@@ -5362,7 +5379,6 @@ test("23. Pass-12 Audit Regressions: parseBootAttr TDZ fix (zero /boot round-tri
 });
 
 test("24. Pass-13 Audit Regressions: RegExp.prototype.exec & Array.push/Set.has defenses, gestureExemptPaths traversal, Error.stackTraceLimit getter, Angular Zone.js NativePromise.then 0-FP, strict+blockCdpActive:false SPA callback 0-FP, Safari cached gate.js duration===0, pre-DOMContentLoaded & cross-origin 302 script 0-FP, O(1) RT cache, Accept-Encoding q=0.5/0.8, '|' delimiter & extensionless image->JS MIME block", async () => {
-  const vm = require("node:vm");
   const { computeGuardIntegrity } = require("../src/browser-guard.js");
   const eng13 = createProxySnareEngine({
     mode: "paranoid",
@@ -6587,7 +6603,6 @@ test("26. Pass-15 Audit Regressions: Safari 17.2+/iOS 17.2+ JSC Error.stackTrace
 });
 
 test("27. Pass-16 Audit Regressions: window.Promise hijack & Angular ZoneAwarePromise 0-FP, captureConsoleEvalFlag deep-frame & hasUnverifiedHttpUrl, Response/XHR prototype getter capture, non-TAO cross-origin script origin lock, unified blockCdpActive precedence, Vite 700-module FIFO verifiedUrlCache, Safari empty initiatorType, frozen stackTraceLimit=20 & Array[Symbol.iterator] getter, private SWR SRI cache", async () => {
-  const vm = require("node:vm");
   const { computeGuardIntegrity } = require("../src/browser-guard.js");
   const { createUnifiedMiddleware } = require("../src/unified.js");
   const eng16 = createProxySnareEngine({ mode: "strict", secret: "pass16-regression-secret-32bytes!" });
@@ -7046,7 +7061,6 @@ test("27. Pass-16 Audit Regressions: window.Promise hijack & Angular ZoneAwarePr
 });
 
 test("28. Pass-17 Audit Regressions: CRITICAL unified startRendering/String.replace/Object.prototype.then bypass sealed, non-HTTP sourceURL & strict+blockCdpActive:false webpack:// blocked, V8 Array.map/new Promise 0-FP, minified Angular ZoneAwarePromise 0-FP, cross-origin non-TAO CDN & strict+blockCdpActive:false 302 redirects 0-FP, lazy unified gateSri getters", async () => {
-  const vm = require("node:vm");
   const { computeGuardIntegrity } = require("../src/browser-guard.js");
   const { createUnifiedMiddleware, createUnifiedShield } = require("../src/unified.js");
   const { buildBrowserGateScript } = require("../../veilbreak/src/browser-sdk.js");
@@ -10025,7 +10039,6 @@ test("35. Pass-24 Audit Regressions: mutable global constructor decoys, deleted 
 });
 
 test("36. Pass-25 Audit Regressions: !cdpFlagged app-helper Console bypass sealed, precheckSessionHeaders TOCTOU nonce-replay race fixed, mode:'off' no-op guard & skip inject, mode:'monitor' fail-open fetch/XHR, early-load & expanded inline HTML event handlers 0-FP, cross-origin 302 CDN 0-FP, CORS preflight PROXY_HEADER_LEAK, malformed Content-Length fail-closed & userGestureWindowMs validation", async () => {
-  const vm = require("node:vm");
   const { PassThrough } = require("node:stream");
 
   const eng25 = createProxySnareEngine({ mode: "strict", protectedPaths: ["/api"], handshakePowBits: 0 });
@@ -10463,7 +10476,6 @@ test("36. Pass-25 Audit Regressions: !cdpFlagged app-helper Console bypass seale
 });
 
 test("37. Pass-26 Audit Regressions: !cdpEverDetected unverified-frame bypass sealed, Firefox/Safari fabricated .js & @-in-path fn-name spoofing blocked, streaming POST live-canary nonce burning before 403, RFC 9112 Connection:close on unread-body 403/413, seedInitialScriptOrigins 100ms throttle & Express pre-parsed flood gate, unified requireBootToken:false binding & Zone.current===null", async () => {
-  const vm = require("node:vm");
   const { PassThrough } = require("node:stream");
 
   const eng26 = createProxySnareEngine({ mode: "strict", protectedPaths: ["/api"], handshakePowBits: 0 });
@@ -10773,7 +10785,6 @@ test("37. Pass-26 Audit Regressions: !cdpEverDetected unverified-frame bypass se
 });
 
 test("38. Pass-27 Audit Regressions: V8 CallSite load-time downgrade defense (stackTraceLimit=0 & inherited prepareStackTrace), window.URL intrinsic verification, Safari redirected '@' CDN URLs 0-FP, HEAD redirect recovery & empty 403 body, and U+0130 ASCII-safe HTML injection", async () => {
-  const vm = require("node:vm");
   const { injectGuardIntoHtml } = require("../src/middleware.js");
 
   const eng27 = createProxySnareEngine({ mode: "strict", protectedPaths: ["/api"], handshakePowBits: 0 });
@@ -11680,7 +11691,6 @@ test("40. Pass-29 Audit Regressions: post-load untrusted <script> cannot poison 
 
 
 test("41. Pass-30 Audit Regressions: Object.freeze/isFrozen & decoupled _privateVbApi, prototype-stripped TextEncoder/Headers, post-load dynamic inline <script> block vs pushState HTMX 0-FP, balanced CORS preflight Connection:close 0-FP, V8 [Symbol.replace] 0-FP & extStore remaining TTL", async () => {
-  const vm = require("node:vm");
   const { createUnifiedMiddleware } = require("../src/unified.js");
 
   const makeVm30 = ({ preLoadHook = "", initInlineScripts = false, withMutationObserver = true, unified = false, onFetch = null, mode = "strict", rtEntries = [] } = {}) => {
@@ -12028,7 +12038,6 @@ test("41. Pass-30 Audit Regressions: Object.freeze/isFrozen & decoupled _private
 });
 
 test("42. Pass-31 Audit Regressions: Angular Zone.js MutationObserver 0-FP, MutationObserver childList/on*/ShadowRoot/MutationRecord hardening + external-SPA 0-observer & verified HTMX/Turbo pushState 0-FP, PerformanceObserver & EventTarget.addEventListener verification, V8 Array Iterator built-in 0-FP, plain-HTTP CORS preflight 0-FP, & GET replay extStore skip", async (t) => {
-  const vm = require("node:vm");
   const { CLEAN_ASCII_PATH_RE } = require("../src/detector.js");
   assert.equal(CLEAN_ASCII_PATH_RE.test("//"), false, "CLEAN_ASCII_PATH_RE MUST NOT match '//'");
   assert.equal(CLEAN_ASCII_PATH_RE.test("/"), true);
@@ -17630,7 +17639,6 @@ test("42. Pass-31 Audit Regressions: Angular Zone.js MutationObserver 0-FP, Muta
 });
 
 test("43. Pass-22 audit regressions (element-aware executable URL attr, active XHR abort DONE->UNSENT lifecycle, OPENED reopen no-dup readystatechange, connected pre-existing open shadowRoot discovery, nonce-claim-error onDetect, atomic shared-store enforcement + singleWorkerStore, recoverable head before edge claim, post-confirm expiry across CAS/setIfNewer/edge/singleWorker, explicit setIfNewer result)", async () => {
-  const vm = require("node:vm");
   const { buildBrowserGuardScript } = require("../src/browser-guard.js");
 
   const wait22 = (p, ms, msg) => new Promise((res, rej) => {
@@ -18506,7 +18514,6 @@ test("43. Pass-22 audit regressions (element-aware executable URL attr, active X
 });
 
 test("44. Pass-23 audit regressions (upload abort/loadend lifecycle on abort + reopen guard, timeout clears statusText/responseURL, verified Element.before/after/replaceWith provenance, native OPENED reopen under stopImmediatePropagation, standard JS classic script MIME types, atomic multi-worker nonce claims for compareAndSet-only stores)", async () => {
-  const vm = require("node:vm");
   const { buildBrowserGuardScript } = require("../src/browser-guard.js");
 
   const wait23 = (p, ms, msg) => new Promise((res, rej) => {
@@ -19344,7 +19351,6 @@ test("44. Pass-23 audit regressions (upload abort/loadend lifecycle on abort + r
 });
 
 test("45. Pass-24 audit regressions (admissible-score nonce claim error emits onDetect once, queued protected POST abort emits upload abort/loadend, script with empty src='' does not revoke inline provenance, atomic compareAndSet boot-token claim on CAS-only stores, stalled post-commit head-repair lookup never blocks dispatch or canary ack)", async () => {
-  const vm = require("node:vm");
   const { buildBrowserGuardScript } = require("../src/browser-guard.js");
   const wait24 = (p, ms, msg) => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error(msg)), ms);
@@ -19744,7 +19750,6 @@ test("45. Pass-24 audit regressions (admissible-score nonce claim error emits on
 });
 
 test("46. Pass-25 audit regressions (stalled head write after journal edge commit does not block ack/queue, maxSessions=1 releases capacity on journal exhaustion while rejecting stale replay, pre-header POST timeout enters DONE before upload timeout/loadend, fallback RT scan does not evict observer-only URLs, whitespace-padded ' module ' script type is non-executable)", async () => {
-  const vm = require("node:vm");
   const { buildBrowserGuardScript } = require("../src/browser-guard.js");
   const wait25 = (p, ms, msg) => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error(msg)), ms);
@@ -20167,7 +20172,6 @@ test("46. Pass-25 audit regressions (stalled head write after journal edge commi
 });
 
 test("47. Pass-26 audit regressions (whitespace-only script type inert during seeding, pre-built detached open shadowRoot verified mount, abort() inside upload-timeout DONE handler does not replace timeout with abort, exact script identity /app?asset=js vs /app?view=home on DOM auth, zero-byte send('') upload events vs send(null), lost-race head repair non-blocking, commitSessionTransition error emits onDetect once before next(err), cross-worker maxSessions=1 exhausted-journal reconciliation on replacement handshake, public inspectRequest hides internal controls)", async () => {
-  const vm = require("node:vm");
   const wait26 = (p, ms, msg) => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error(msg)), ms);
     p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
@@ -20783,7 +20787,6 @@ test("47. Pass-26 audit regressions (whitespace-only script type inert during se
 });
 
 test("48. Pass-27 audit regressions (element-specific event handler attributes like onstorage on div vs body/frameset, setRequestHeader rejected after synthetic queued abort until next open, rotating-cursor durable capacity reclamation beyond 256 cached sessions)", async () => {
-  const vm = require("node:vm");
   const wait27 = (p, ms, msg) => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error(msg)), ms);
     p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
@@ -21125,7 +21128,6 @@ test("48. Pass-27 audit regressions (element-specific event handler attributes l
 });
 
 test("49. Pass-28 audit regressions (setRequestHeader rejected after send, verified script provenance survives pushState URL collision while plain doc frame stays untrusted, inert language=vbscript without type does not latch ce=1, single upload lifecycle across internal 403 rehandshake retry, concurrent maxSessions=1 reclamation recheck does not evict replacement session, bounded <=256 total store reads across 63-edge chains with cursor resume, cold-worker journal exhaustion enforcement in balanced vs monitor mode)", async () => {
-  const vm = require("node:vm");
   const wait28 = (p, ms, msg) => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error(msg)), ms);
     p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
@@ -21669,7 +21671,6 @@ test("49. Pass-28 audit regressions (setRequestHeader rejected after send, verif
 });
 
 test("50. Pass-29 audit regressions (upload loadend on abort-in-upload-onload, percent-decoded inert javascript: URLs, failXhrCleanly upload error+loadend, bounded store timeouts & indeterminate-write reconciliation, missing-head X-PS-Rehandshake, warm-worker exhausted-journal X-PS-Rehandshake, durable nonce burn reserve & retryable 503 on saturation)", async (t) => {
-  const vm = require("node:vm");
   const wait29 = (p, ms, msg) => new Promise((res, rej) => {
     const tm = setTimeout(() => rej(new Error(msg)), ms);
     p.then((v) => { clearTimeout(tm); res(v); }, (e) => { clearTimeout(tm); rej(e); });
@@ -22191,7 +22192,6 @@ test("50. Pass-29 audit regressions (upload loadend on abort-in-upload-onload, p
 });
 
 test("51. Pass-30 audit regressions (bounded head maintenance slot release, request-side & reclamation journal deadlines, bounded pending nonce claims with unknown outcome retention, get/set-only timed-out write fencing, warm-worker journal exhaustion enforcement, empty onclick initial scan, setAttributeNS null-namespace verification, XHR completion byte counts, streaming non-retried final 403, XHR abort during /boot releases reqChain and cancels stalled initPromise)", async (t) => {
-  const vm = require("node:vm");
   const wait30 = (p, ms, msg) => new Promise((res, rej) => {
     const tmr = setTimeout(() => rej(new Error(msg)), ms);
     p.then((v) => { clearTimeout(tmr); res(v); }, (e) => { clearTimeout(tmr); rej(e); });
@@ -23087,7 +23087,6 @@ test("51. Pass-30 audit regressions (bounded head maintenance slot release, requ
 });
 
 test("52. Pass-32 audit regressions (open shadow-root inline handler discovery, falsy abort reasons & redirect-retry abort propagation, single XHR loadstart across retries, VeilBreak proof polling stops on last-caller abort, nonce-claim capacity recovery via cancellation/reset + 503 saturation, observed expired-deadline store rejections, Express 503 retryable JSON response, bounded boot-token claim deadline)", async (t) => {
-  const vm = require("node:vm");
   const wait32 = (p, ms, label) => new Promise((resolve, reject) => {
     const tId = setTimeout(() => reject(new Error(label)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(tId); resolve(v); }, (e) => { clearTimeout(tId); reject(e); });
@@ -23724,7 +23723,6 @@ test("52. Pass-32 audit regressions (open shadow-root inline handler discovery, 
 });
 
 test("53. Pass-33 audit regressions (bounded expired-edge delete, enqueue-time per-session commit deadline, shared CAS commit deadline, bounded handshake session persistence + slot release on failure, plain-store nonce capacity held until settle & no post-deadline set, XHR HEADERS_RECEIVED responseType propagation, detached init cancellation + clockOffsetMs ownership, Range.insertNode verified provenance)", async (t) => {
-  const vm = require("node:vm");
   const wait33 = (p, ms, label) => new Promise((resolve, reject) => {
     const tId = setTimeout(() => reject(new Error(label)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(tId); resolve(v); }, (e) => { clearTimeout(tId); reject(e); });
@@ -24428,7 +24426,6 @@ test("53. Pass-33 audit regressions (bounded expired-edge delete, enqueue-time p
 });
 
 test("54. Pass-34 audit regressions (setAttributeNode/NS verified provenance, repeated XHR LOADING readystatechange, HEADERS_RECEIVED overrideMimeType forwarding, non-CAS commit deadline gating, required store recovery path & unconfirmed reset slot retention)", async (t) => {
-  const vm = require("node:vm");
   const wait34 = (p, ms, label) => new Promise((resolve, reject) => {
     const tId = setTimeout(() => reject(new Error(label)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(tId); resolve(v); }, (e) => { clearTimeout(tId); reject(e); });
@@ -25532,7 +25529,6 @@ test("55. Pass-35 audit regressions (separate shared-read budget, reset confirma
 });
 
 test("56. Pass-36 audit regressions: bounded commit/reclaim reads, HEAD 503 no-body, cancellable plain session write, bounded stalled checkpoint writes, XHR upload.loadstart size & whole-op timeout, external script onload handler, and detached init invalidation", async (t) => {
-  const vm = require("node:vm");
   const httpMod = require("node:http");
   const wait36 = (p, ms, msg) => {
     let tid;
@@ -26262,7 +26258,6 @@ test("56. Pass-36 audit regressions: bounded commit/reclaim reads, HEAD 503 no-b
 });
 
 test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeoutMs timer-limit validation, bounded/cancellable shared writes (CAS, boot claim, handshake persist), post-send xhr.timeout updates, upload timeout suppression, abortable Fetch stream/Request body prep, and inherited RequestInit.signal forwarding", async (t) => {
-  const vm = require("node:vm");
   const wait37 = (p, ms, msg) => {
     let tid;
     return Promise.race([
@@ -26920,7 +26915,7 @@ test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeout
 
     // (#1b) Raising xhr.timeout AFTER inner XHR starts (80ms -> 500ms) sends a new setter call to the active inner XHR and prevents timeout!
     {
-      const vm1b = buildVm37({ gateXhrInner: true });
+      const vm1b = buildVm37({ gateXhrInner: true, manualClock: true });
       // Warm session so inner XHR opens quickly before we raise timeout.
       const warm = await wait37(vm1b.ctx.fetch("/api/warm", { method: "GET" }), 1000, "warm hung");
       assert.equal(warm.status, 200);
@@ -26933,7 +26928,7 @@ test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeout
       x.send();
       try {
         // Deterministically wait until the active inner XHR has actually called send() before raising x.timeout!
-        await wait37(vm1b.innerSendStartedP, 500, "Pass-38 #1: Inner XHR did not start send()");
+        await wait37(vm1b.innerSendStartedP, 1000, "Pass-38 #1: Inner XHR did not start send()");
         const setterCallsBefore = vm1b.seenInnerTimeoutSetterCalls.length;
         x.timeout = 500;
         const newSetterCalls = vm1b.seenInnerTimeoutSetterCalls.slice(setterCallsBefore);
@@ -26941,8 +26936,8 @@ test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeout
           newSetterCalls.length >= 1 && newSetterCalls.some((v) => v >= 300),
           `Pass-38 #1: Changing x.timeout after inner send() MUST invoke a new timeout setter call on the active inner XHR (newCalls=${JSON.stringify(newSetterCalls)})`
         );
-        // Wait past the original 80ms timeout while inner XHR is still held to prove neither outer nor inner timed out!
-        await new Promise((r) => setTimeout(r, 110));
+        // Advance past the original 80ms timeout while inner XHR is still held to prove neither outer nor inner timed out!
+        vm1b.advanceClock(110);
         assert.deepEqual(evs, ["loadstart"], `Pass-38 #1: Extended active XHR MUST NOT time out at original 80ms deadline (evs=${JSON.stringify(evs)})`);
         vm1b.releaseInnerXhr();
         await wait37(done, 1000, "Pass-37 #1b: Extended timeout request hung");
@@ -26955,7 +26950,7 @@ test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeout
 
     // (#2) Timeout during active POST upload MUST NOT forward inner upload.abort/loadend — only upload timeout + loadend!
     {
-      const vm2 = buildVm37({ hangXhrInner: true, dispatchUploadAbortOnInnerAbort: true });
+      const vm2 = buildVm37({ gateXhrInner: true, dispatchUploadAbortOnInnerAbort: true, manualClock: true });
       const warm = await wait37(vm2.ctx.fetch("/api/warm2", { method: "GET" }), 1000, "warm2 hung");
       assert.equal(warm.status, 200);
       const x = new vm2.ctx.XMLHttpRequest();
@@ -26969,10 +26964,16 @@ test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeout
       x.open("POST", "/api/up-tmo-no-abort", true);
       x.timeout = 220;
       x.send("payload-body");
-      await wait37(done, 1500, "Pass-37 #2: Upload timeout XHR hung");
-      assert.deepEqual(upEvs, ["loadstart", "timeout", "loadend"], `Pass-37 #2: Timeout MUST suppress inner upload abort and publish upload timeout/loadend (got ${JSON.stringify(upEvs)})`);
-      assert.deepEqual(reqEvs, ["loadstart", "timeout", "loadend"], `Pass-37 #2: Outer XHR MUST publish timeout/loadend (got ${JSON.stringify(reqEvs)})`);
-      assert.equal(vm2.getInnerAborts(), 1);
+      try {
+        await wait37(vm2.innerSendStartedP, 1000, "Pass-37 #2: Inner XHR did not start send()");
+        vm2.advanceClock(220);
+        await wait37(done, 1500, "Pass-37 #2: Upload timeout XHR hung");
+        assert.deepEqual(upEvs, ["loadstart", "timeout", "loadend"], `Pass-37 #2: Timeout MUST suppress inner upload abort and publish upload timeout/loadend (got ${JSON.stringify(upEvs)})`);
+        assert.deepEqual(reqEvs, ["loadstart", "timeout", "loadend"], `Pass-37 #2: Outer XHR MUST publish timeout/loadend (got ${JSON.stringify(reqEvs)})`);
+        assert.equal(vm2.getInnerAborts(), 1);
+      } finally {
+        vm2.releaseInnerXhr();
+      }
     }
 
     // (#3) Aborting protected POST reading an explicit ReadableStream OR cloned Request body cancels reader promptly and unblocks reqChain!
@@ -27061,7 +27062,6 @@ test("57. Pass-37 audit regressions: plain-write fence reset retry, storeTimeout
 });
 
 test("58. Pass-38 audit regressions: insertion-time inline script evidence (CWE-367), visible-state XHR responseType guard, Request signal preserved across { signal: undefined }, plain-write maxPendingSharedWrites cap, segmented multi-week fence timer rearm, abort-only adapter diagnostic, and incremental journal-walk repair progress", async (t) => {
-  const vm = require("node:vm");
   const wait38 = (p, ms, msg) => {
     let tid;
     return Promise.race([
@@ -28360,7 +28360,6 @@ test("59. Pass-39 audit regressions (stream chunk copy & Uint8Array validation, 
 
 test("60. Pass-40 audit regressions (single reclaim cursor advance across overlapping scans, coalesced nonce timeout reset retry, bounded expired-edge delete, async overdue xhr.timeout setter, Node brand check before append inspection, 32-bit XHR timer ceiling, abort preservation during 403 JSON read)", async (t) => {
   const { EventEmitter } = require("node:events");
-  const vm = require("node:vm");
   const wait40 = (p, ms = 2000, label = "timed out") => {
     let tid;
     return Promise.race([
@@ -30038,7 +30037,6 @@ test("62. Pass-42 audit regressions (abortable Fetch signing releasing queue wit
 });
 
 test("63. Pass-43 audit regressions (strict singleWorkerStore === true, single-worker skipped-write burn timeout, XHR withCredentials send-state enforcement, redirected POST ordinary JSON 403 no-replay, cross-realm ReadableStream body bytes)", async (t) => {
-  const vm = require("node:vm");
   const wait43 = (p, ms, label) => new Promise((resolve, reject) => {
     const tid = setTimeout(() => reject(new Error(`Timeout after ${ms}ms: ${label}`)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(tid); resolve(v); }, (e) => { clearTimeout(tid); reject(e); });
@@ -30420,7 +30418,6 @@ test("63. Pass-43 audit regressions (strict singleWorkerStore === true, single-w
 });
 
 test("64. Pass-44 audit regressions (XHR omitted vs explicit undefined async flag, deferred ordinary JSON 403 HEADERS_RECEIVED before DONE + abort, single-read fetch RequestInit.signal getter, persistent XHR overrideMimeType across open() calls, reset gating before transport handoff, and trackHeadWrite maxPendingHeadRepairs enforcement on follow-up writes)", async (t) => {
-  const vm = require("node:vm");
   const wait44 = (p, ms, msg) => new Promise((res, rej) => {
     const tm = setTimeout(() => rej(new Error(msg)), ms);
     Promise.resolve(p).then((v) => { clearTimeout(tm); res(v); }, (e) => { clearTimeout(tm); rej(e); });
@@ -30883,7 +30880,6 @@ test("64. Pass-44 audit regressions (XHR omitted vs explicit undefined async fla
 });
 
 test("65. Pass-45 audit regressions (empty XHR overrideMimeType, required X-PS-Canary-Ack for rotation, null-proto RequestInit copy, consume original Request body once, bounded store reset waiters without reaction retention, O(1) per-session plain write fence check)", async (t) => {
-  const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
   const wait45 = (p, ms, msg) => {
     let tid;
@@ -31285,7 +31281,6 @@ test("65. Pass-45 audit regressions (empty XHR overrideMimeType, required X-PS-C
 //          before invoking store write)
 // =========================================================================
 test("66. Pass-46 audit regressions: XHR queue slot before loadstart, nonce claim deadline recheck & repair write deadline guard", async (t) => {
-  const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
   const wait46 = (p, ms, msg) => new Promise((res, rej) => {
     const tm = setTimeout(() => rej(new Error(msg)), ms);
@@ -32430,7 +32425,6 @@ void snap; void pp; void ov; void ps; void mw; void countDuplicateSensitiveHeade
 });
 
 test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata script/document lockdown, disabled /boot, quarantine & uBOL sandbox", async () => {
-  const vm = require("node:vm");
   const veilbreak = require("../../veilbreak/src/index.js");
   const origin = http.createServer((req, res) => {
     if (req.url === "/__vibeslayer/lease" && req.method === "POST") {
@@ -32574,7 +32568,6 @@ test("68. Stealth unified shield hardening: mangled keyed bundle, Fetch-Metadata
 });
 
 test("69. Round-2 Hardening: progressive multi-trial rate limiter utility, maxRequestsPerSession=1, scriptPaths Referer/Sec-CH-UA/Wappalyzer 0-FP, honeytrap IP lockouts & zero telltale guard strings", async () => {
-  const vm = require("node:vm");
   const { createTrialRateLimiter, computeDynamicPowBits, DEFAULT_LOCKOUT_SCHEDULE_MS } = require("../src/rate-limit.js");
   const rootMod = require("../src/index.js");
   const veilbreak = require("../../veilbreak/src/index.js");
