@@ -1,6 +1,6 @@
 {
   "name": "proxysnare",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (ECDSA-authenticated PS_ECDH_V2, SRI + guardHash integrity, PS2 signed context, adjustable security presets, and unified VeilBreak shield)",
   "main": "src/index.js",
   "types": "src/index.d.ts",

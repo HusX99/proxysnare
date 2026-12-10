@@ -1,7 +1,20 @@
 # Changelog
 
 All notable changes to **ProxySnare** are documented in this file.
-This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **MIT License**.
+This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
+
+## [2.2.2] - 2026-12-10
+
+### Security
+- Hardened blind server-side telemetry validation, path/X-Forwarded-For/HTML parsing, and multi-trial rate-limiter bounds.
+- Added deterministic invariant and fuzz tests (`test/fuzz-invariants.test.js`).
+
+### Fixed
+- Preserved explicit zero PoW difficulty for already-verified polymorphic sessions.
+
+### Changed
+- Switched repository, manifests, and packaging metadata to **Apache License 2.0**.
+- Simplified `README.md` and technical documentation across `docs/`.
 
 ## [2.2.1] - 2026-12-09
 
