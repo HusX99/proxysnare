@@ -1,4 +1,4 @@
-# Maintainer: Houssem eddine Benazzi <husx99@users.noreply.github.com>
+# Maintainer: HusX <95679389+HusX99@users.noreply.github.com>
 # Ready-to-publish Arch Linux AUR package template for upcoming Apache-2.0 releases.
 # Note: v2.2.1 was tagged prior to the Apache-2.0 license switch; release.yml populates pkgver
 # and sha256sums from SHA256SUMS.txt when the next Apache-2.0 release is tagged.

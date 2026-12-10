@@ -8,11 +8,11 @@
 name: proxysnare
 arch: all
 platform: linux
-version: "2.2.2"
+version: "2.2.3"
 release: "1"
 section: net
 priority: optional
-maintainer: "Houssem eddine Benazzi <husx99@users.noreply.github.com>"
+maintainer: "HusX <95679389+HusX99@users.noreply.github.com>"
 vendor: "HusX99"
 homepage: "https://github.com/HusX99/proxysnare"
 license: "Apache-2.0"

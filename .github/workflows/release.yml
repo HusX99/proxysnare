@@ -728,7 +728,7 @@ jobs:
             const url = "https://github.com/HusX99/proxysnare";
             const pkgdesc = "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (PS_ECDH_V2)";
 
-            const pkgbuild = `# Maintainer: Houssem eddine Benazzi <husx99@users.noreply.github.com>
+            const pkgbuild = `# Maintainer: HusX <95679389+HusX99@users.noreply.github.com>
           pkgname=proxysnare-bin
           pkgver=${ver}
           pkgrel=1
@@ -830,8 +830,8 @@ jobs:
           cp "$work_dir/.SRCINFO" "$work_dir/aur-repo/.SRCINFO"
           (
             cd "$work_dir/aur-repo"
-            git config user.name "Houssem eddine Benazzi"
-            git config user.email "husx99@users.noreply.github.com"
+            git config user.name "HusX"
+            git config user.email "95679389+HusX99@users.noreply.github.com"
             git add PKGBUILD .SRCINFO
             if git diff --cached --quiet; then
               echo "AUR proxysnare-bin already up to date for ${TAG}"

@@ -12,9 +12,9 @@ All release files are published on [GitHub Releases](https://github.com/HusX99/p
 
 - **Debian 13** includes Node.js 20+ in `main`:
   ```bash
-  curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.2.2/proxysnare_2.2.2-1_all.deb
+  curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.2.3/proxysnare_2.2.3-1_all.deb
   sudo apt-get update
-  sudo apt-get install -y ./proxysnare_2.2.2-1_all.deb
+  sudo apt-get install -y ./proxysnare_2.2.3-1_all.deb
   proxysnare --help
   ```
 - **Ubuntu 24.04** ships Node.js 18 by default, so add NodeSource Node 22 first:
@@ -26,29 +26,29 @@ All release files are published on [GitHub Releases](https://github.com/HusX99/p
   echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
     | sudo tee /etc/apt/sources.list.d/nodesource.list >/dev/null
   sudo apt-get update
-  sudo apt-get install -y ./proxysnare_2.2.2-1_all.deb
+  sudo apt-get install -y ./proxysnare_2.2.3-1_all.deb
   ```
 
 ### Fedora 42 & Rocky Linux 9 / RHEL 9 (`.rpm`)
 
 - **Fedora 42** (Node.js 22 included):
   ```bash
-  curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.2.2/proxysnare-2.2.2-1.noarch.rpm
-  sudo dnf install -y ./proxysnare-2.2.2-1.noarch.rpm
+  curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.2.3/proxysnare-2.2.3-1.noarch.rpm
+  sudo dnf install -y ./proxysnare-2.2.3-1.noarch.rpm
   proxysnare --help
   ```
 - **Rocky Linux 9 / AlmaLinux 9 / RHEL 9** (enable `nodejs:22` first):
   ```bash
   sudo dnf module enable -y nodejs:22
-  sudo dnf install -y ./proxysnare-2.2.2-1.noarch.rpm
+  sudo dnf install -y ./proxysnare-2.2.3-1.noarch.rpm
   proxysnare --help
   ```
 
 ### Alpine Linux 3.21 (`.apk`)
 
 ```bash
-curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.2.2/proxysnare_2.2.2-r1_noarch.apk
-sudo apk add --allow-untrusted ./proxysnare_2.2.2-r1_noarch.apk
+curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.2.3/proxysnare_2.2.3-r1_noarch.apk
+sudo apk add --allow-untrusted ./proxysnare_2.2.3-r1_noarch.apk
 proxysnare --help
 ```
 
