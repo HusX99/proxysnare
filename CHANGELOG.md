@@ -3,6 +3,11 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.2.5] - 2026-12-10
+
+### Changed
+- Updated the repository hero emblem (`assets/proxysnare-hero-{light,dark}.svg`) with the simplified ProxySnare detection mark tuned for both light and dark backgrounds.
+
 ## [2.2.4] - 2026-12-10
 
 ### Changed

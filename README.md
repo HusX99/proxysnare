@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/proxysnare-hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="assets/proxysnare-hero-light.svg" />
-  <img src="assets/proxysnare-hero-light.svg" alt="ProxySnare" width="360" />
+  <img src="assets/proxysnare-hero-light.svg" alt="ProxySnare" width="260" />
 </picture>
 
 <h1>ProxySnare</h1>
