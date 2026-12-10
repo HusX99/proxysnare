@@ -95,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           npm install --no-save --no-package-lock --ignore-scripts typescript@5.9.3 @types/node@22.20.8
-          trap 'rm -f .ci_typecheck.mts' EXIT
+          trap 'rm -rf .ci_typecheck.mts node_modules' EXIT
           cat <<'EOF' > .ci_typecheck.mts
           import * as root from "proxysnare";
           import type { ProxySnareNaturalLanguagePlan } from "proxysnare/nl";
@@ -200,6 +200,7 @@ jobs:
           void resetFalseStore; void resetOmittedStore; void abortOnlyStore;
           EOF
           npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --types node .ci_typecheck.mts
+          rm -rf node_modules/@types
           CI_REQUIRE_TSC=1 node --test --test-name-pattern "61\.|67\." test/proxysnare.test.js
 
       - name: Verify npm tarball hygiene (strict allowlist)
