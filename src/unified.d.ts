@@ -30,6 +30,7 @@ export interface UnifiedShieldBaseOptions extends Omit<ProxySnareMiddlewareBaseO
   attestSecret?: Buffer | string;
   antiCdp?: boolean;
   allowDevTools?: boolean;
+  blockSoftwareWebgl?: boolean;
   autoBlockPage?: boolean;
   enablePlayground?: boolean;
   onVeilBreakDetect?: (event: unknown) => void;

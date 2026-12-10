@@ -41,15 +41,29 @@ function initUnifiedParts(options = {}) {
   const enableTickets = Boolean(options.enableVeilBreakTickets);
   const stealthMode = Boolean(options.stealthMode);
   const rawUnifiedSecret =
-    options.secret !== undefined && options.secret !== null
+    options.secret !== undefined
       ? options.secret
       : (typeof process !== "undefined" && process.env && process.env.PROXYSNARE_SECRET ? process.env.PROXYSNARE_SECRET : null);
+  let unifiedSecretSeed = rawUnifiedSecret;
+  if (unifiedSecretSeed === null && options.signingKeyPair && options.signingKeyPair.privateKey) {
+    try {
+      const pk =
+        typeof options.signingKeyPair.privateKey === "string" || Buffer.isBuffer(options.signingKeyPair.privateKey)
+          ? crypto.createPrivateKey(options.signingKeyPair.privateKey)
+          : options.signingKeyPair.privateKey;
+      const privDer = pk.export({ format: "der", type: "pkcs8" });
+      unifiedSecretSeed = crypto.createHash("sha256").update("PS_UNIFIED_ATTEST_SEED_V1|").update(privDer).digest();
+      privDer.fill(0);
+    } catch {
+      unifiedSecretSeed = null;
+    }
+  }
   const attestSecret =
     options.attestSecret !== undefined
       ? options.attestSecret
       : (stealthMode
           ? crypto
-              .createHmac("sha256", rawUnifiedSecret || crypto.randomBytes(32))
+              .createHmac("sha256", unifiedSecretSeed || crypto.randomBytes(32))
               .update(`VB_UNIFIED_ATTEST_V4|${psBasePath}|${vbBasePath}`)
               .digest("hex")
           : "");

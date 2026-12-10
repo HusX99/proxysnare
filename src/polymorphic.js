@@ -83,6 +83,9 @@ function generateWireKeys() {
 }
 
 function xorEncodeBytes(buf, keyBuf) {
+  if (!(Buffer.isBuffer(keyBuf) || keyBuf instanceof Uint8Array) || keyBuf.length === 0) {
+    throw new RangeError("xorEncodeBytes requires a non-empty Buffer/Uint8Array keyBuf");
+  }
   const out = Buffer.allocUnsafe(buf.length);
   for (let i = 0; i < buf.length; i++) {
     out[i] = buf[i] ^ keyBuf[i % keyBuf.length];
@@ -97,6 +100,7 @@ function xorEncodeJson(obj, keyBuf) {
 
 function decryptTelemetryBlob(b64, keyBuf) {
   if (typeof b64 !== "string" || b64.length < 8 || b64.length > 32_768) return null;
+  if (!(Buffer.isBuffer(keyBuf) || keyBuf instanceof Uint8Array) || keyBuf.length === 0) return null;
   try {
     const enc = Buffer.from(b64, "base64");
     const raw = xorEncodeBytes(enc, keyBuf);
@@ -395,7 +399,12 @@ function createPolymorphicTicketStore({
 const MAX_CAP_COOKIE_LEN = 512;
 
 function signCapabilityCookie(secret, { ip, uaHash, routeKey, ttlMs = 45_000, now = Date.now() }) {
-  const exp = now + Math.max(5_000, Math.min(300_000, Math.floor(ttlMs)));
+  if (!secret || (typeof secret !== "string" && !Buffer.isBuffer(secret)) || secret.length === 0) {
+    throw new RangeError("signCapabilityCookie requires a non-empty secret");
+  }
+  const safeNow = Number.isFinite(now) ? Math.floor(now) : Date.now();
+  const safeTtl = Number.isFinite(ttlMs) ? Math.floor(ttlMs) : 45_000;
+  const exp = safeNow + Math.max(5_000, Math.min(300_000, safeTtl));
   const nonce = crypto.randomBytes(8).toString("hex");
   const routeB64 = Buffer.from(String(routeKey || "/"), "utf8").toString("base64url");
   const payload = `${exp}.${routeB64}.${nonce}`;
@@ -411,14 +420,20 @@ function signCapabilityCookie(secret, { ip, uaHash, routeKey, ttlMs = 45_000, no
 }
 
 function verifyCapabilityCookie(secret, cookieVal, { ip, uaHash, now = Date.now() }) {
+  if (!secret || (typeof secret !== "string" && !Buffer.isBuffer(secret)) || secret.length === 0) {
+    return { ok: false, reason: "CAP_BAD_SECRET" };
+  }
+  if (!Number.isFinite(now)) return { ok: false, reason: "CAP_BAD_TIME" };
   if (typeof cookieVal !== "string" || cookieVal.length < 24 || cookieVal.length > MAX_CAP_COOKIE_LEN) {
     return { ok: false, reason: "CAP_MISSING" };
   }
   const parts = cookieVal.split(".");
   if (parts.length !== 4) return { ok: false, reason: "CAP_MALFORMED" };
   const [expStr, routeB64, nonce, sig] = parts;
+  if (!/^\d{1,16}$/.test(expStr)) return { ok: false, reason: "CAP_MALFORMED" };
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || exp <= now) return { ok: false, reason: "CAP_EXPIRED" };
+  if (!/^[A-Za-z0-9_-]{1,440}$/.test(routeB64)) return { ok: false, reason: "CAP_BAD_ROUTE" };
   if (!/^[0-9a-f]{16}$/i.test(nonce)) return { ok: false, reason: "CAP_BAD_NONCE" };
   const payload = `${expStr}.${routeB64}.${nonce}`;
   const expectedSig = crypto
@@ -450,20 +465,30 @@ function verifyHumanKinematics(
   if (kin.tr !== 1) return { ok: false, reason: "KINEMATICS_UNTRUSTED", hard: true };
   const kind = String(kin.k || "");
   if (kind === "p") {
-    const n = Number(kin.n) || 0;
-    const path = Number(kin.pl) || 0;
-    const span = Number(kin.sp) || 0;
-    const maxDev = Number(kin.md) || 0;
-    const dtCv = Number(kin.cv) || 0;
-    if (n < minMoves || path < minPathPx || span < minSpanMs || span > 120_000) {
+    const n = Number(kin.n);
+    const path = Number(kin.pl);
+    const span = Number(kin.sp);
+    const maxDev = Number(kin.md);
+    const dtCv = Number(kin.cv);
+    if (
+      !Number.isFinite(n) ||
+      !Number.isFinite(path) ||
+      !Number.isFinite(span) ||
+      n < minMoves ||
+      path < minPathPx ||
+      span < minSpanMs ||
+      span > 120_000
+    ) {
       return { ok: false, reason: "KINEMATICS_INSUFFICIENT_POINTER", hard: false };
     }
-    if (n >= 10 && path >= 80 && maxDev < 0.15 && dtCv < 0.03) {
+    if (n >= 10 && path >= 80 && (!Number.isFinite(maxDev) || maxDev < 0.15) && (!Number.isFinite(dtCv) || dtCv < 0.03)) {
       return { ok: false, reason: "KINEMATICS_SYNTHETIC_LINEAR", hard: false };
     }
-    if (requireCoalescedPointer && isChromiumDesktop && typeof kin.co === "number") {
-      // CDP Input.dispatchMouseEvent commonly emits 0 coalesced movement or zero movementX/Y
-      if (kin.co === 0 && Number(kin.mv) === 0) {
+    if (requireCoalescedPointer && isChromiumDesktop) {
+      // Fail closed if coalesced pointer telemetry is omitted or shows synthetic 0-coalesced/0-movement CDP dispatch
+      const co = typeof kin.co === "number" ? kin.co : Number.NaN;
+      const mv = Number(kin.mv);
+      if (!Number.isFinite(co) || co < 0 || (co === 0 && (!Number.isFinite(mv) || mv === 0))) {
         return { ok: false, reason: "KINEMATICS_CDP_SYNTHETIC_POINTER", hard: true };
       }
     }
@@ -473,19 +498,24 @@ function verifyHumanKinematics(
     return kin.tc === 1 ? { ok: true, kind } : { ok: false, reason: "KINEMATICS_BAD_TOUCH", hard: true };
   }
   if (kind === "w") {
-    const n = Number(kin.n) || 0;
-    const dy = Number(kin.pl) || 0;
-    return n >= 1 && dy >= 4 ? { ok: true, kind } : { ok: false, reason: "KINEMATICS_BAD_WHEEL", hard: false };
+    const n = Number(kin.n);
+    const dy = Number(kin.pl);
+    return Number.isFinite(n) && Number.isFinite(dy) && n >= 1 && dy >= 4
+      ? { ok: true, kind }
+      : { ok: false, reason: "KINEMATICS_BAD_WHEEL", hard: false };
   }
   if (kind === "k") {
-    const n = Number(kin.n) || 0;
-    return n >= 1 ? { ok: true, kind } : { ok: false, reason: "KINEMATICS_BAD_KEY", hard: false };
+    const n = Number(kin.n);
+    return Number.isFinite(n) && n >= 1 ? { ok: true, kind } : { ok: false, reason: "KINEMATICS_BAD_KEY", hard: false };
   }
   if (kind === "c") {
-    const dwell = Number(kin.dw) || 0;
-    const n = Number(kin.n) || 0;
-    if (dwell < 12 && n < 2) {
+    const dwell = typeof kin.dw === "number" ? kin.dw : Number.NaN;
+    if (!Number.isFinite(dwell) || dwell < 0) {
       return { ok: false, reason: "KINEMATICS_SYNTHETIC_CLICK", hard: true };
+    }
+    if (dwell < 12) {
+      // Soft strike only: MacBook/Precision tap-to-click & keyboard activation can emit 0-6ms dwell!
+      return { ok: false, reason: "KINEMATICS_SYNTHETIC_CLICK", hard: false };
     }
     return { ok: true, kind };
   }
@@ -518,12 +548,22 @@ function verifyWebglGpuCoherence({
   const renderer = String(wr || "");
   const wRenderer = String(workerWr || "");
   const swRe = strictWindowsBasicDriver ? SOFTWARE_WEBGL_RE : HEADLESS_SW_WEBGL_RE;
+  const classifyGpuApiFamily = (s) => {
+    if (/Direct3D|D3D11|D3D9/i.test(s)) return "d3d";
+    if (/Apple GPU|Apple M\d|Metal/i.test(s)) return "apple";
+    if (/\bMesa\b/i.test(s)) return "mesa";
+    return "";
+  };
   if (blockSoftwareWebgl) {
     if (swRe.test(renderer) || (wRenderer && swRe.test(wRenderer))) {
       return { ok: false, reason: "HEADLESS_SOFTWARE_WEBGL" };
     }
-    if (wRenderer && renderer && swRe.test(wRenderer) !== swRe.test(renderer)) {
-      return { ok: false, reason: "WEBGL_WORKER_RENDERER_MISMATCH" };
+    if (wRenderer && renderer) {
+      const mApi = classifyGpuApiFamily(renderer);
+      const wApi = classifyGpuApiFamily(wRenderer);
+      if (mApi && wApi && mApi !== wApi) {
+        return { ok: false, reason: "WEBGL_WORKER_RENDERER_MISMATCH" };
+      }
     }
   }
   if (requireShaderWitness) {
@@ -555,28 +595,36 @@ function verifyWebglGpuCoherence({
       }
     }
   }
-  const ms = Number(glMs);
-  const wMs = Number(workerGpuMs);
-  const ratio = Number(cpuRatio);
-  if (blockSoftwareWebgl && Number.isFinite(wMs) && wMs > 0 && Number.isFinite(ms) && ms >= 0) {
-    // Catches main-thread breakpoint forgery of glMs while Worker recorded real wall duration!
-    if (Math.abs(wMs - ms) > Math.max(80, maxTimingSkewMs)) {
+  const ms = typeof glMs === "number" ? glMs : Number.NaN;
+  const wMs = typeof workerGpuMs === "number" ? workerGpuMs : Number.NaN;
+  const ratio = typeof cpuRatio === "number" ? cpuRatio : Number.NaN;
+  if (blockSoftwareWebgl && Number.isFinite(wMs) && wMs > 0) {
+    // Catches main-thread omitting/corrupting glMs or forging it while Worker recorded real wall duration!
+    if (!Number.isFinite(ms) || ms < 0 || Math.abs(wMs - ms) > Math.max(80, maxTimingSkewMs)) {
       return { ok: false, reason: "WEBGL_TIMING_TAMPER" };
     }
   }
-  const effectiveMs = Number.isFinite(wMs) && wMs > 0 ? Math.max(ms, wMs) : ms;
-  if (blockSoftwareWebgl && !isMobile && Number.isFinite(effectiveMs)) {
-    if (effectiveMs > 140 && HIGH_END_GPU_RE.test(renderer)) {
-      return { ok: false, reason: "WEBGL_GPU_TIMING_LIE" };
+  const effectiveMs =
+    Number.isFinite(wMs) && wMs > 0
+      ? (Number.isFinite(ms) && ms >= 0 ? Math.max(ms, wMs) : wMs)
+      : ms;
+  if (blockSoftwareWebgl && !isMobile) {
+    if (requireGpuTiming && (!Number.isFinite(effectiveMs) || effectiveMs < 0)) {
+      return { ok: false, reason: "WEBGL_GPU_TIMING_MISSING" };
     }
-    if (
-      requireGpuTiming &&
-      effectiveMs > gpuTimingMaxMs &&
-      DESKTOP_HW_GPU_RE.test(renderer) &&
-      Number.isFinite(ratio) &&
-      ratio < gpuCpuContentionRatio
-    ) {
-      return { ok: false, reason: "WEBGL_SW_CPU_CONTENTION" };
+    if (Number.isFinite(effectiveMs)) {
+      if (effectiveMs > 140 && HIGH_END_GPU_RE.test(renderer)) {
+        return { ok: false, reason: "WEBGL_GPU_TIMING_LIE" };
+      }
+      if (
+        requireGpuTiming &&
+        effectiveMs > gpuTimingMaxMs &&
+        DESKTOP_HW_GPU_RE.test(renderer) &&
+        Number.isFinite(ratio) &&
+        ratio < gpuCpuContentionRatio
+      ) {
+        return { ok: false, reason: "WEBGL_SW_CPU_CONTENTION" };
+      }
     }
   }
   return { ok: true };
@@ -614,13 +662,18 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   }
 
   // 1) Worker-vs-Main Anti-Debugger Pause Physics (defeats CDP Debugger.setBreakpoint!)
-  const wTotal = Number(w.wt);
-  const mTotal = Number(m.mt);
-  const dTotal = Number(m.dt);
-  const wMaxGap = Number(w.wm);
+  const strictFields = profile.level === "strict" || profile.level === "hardened" || profile.level === "fortress";
+  const wTotal = typeof w.wt === "number" ? w.wt : Number.NaN;
+  const mTotal = typeof m.mt === "number" ? m.mt : Number.NaN;
+  const dTotal = typeof m.dt === "number" ? m.dt : Number.NaN;
+  const wMaxGap = typeof w.wm === "number" ? w.wm : Number.NaN;
   const mobilePad = isMobile ? 1800 : 0;
   if (!Number.isFinite(wTotal) || !Number.isFinite(mTotal) || wTotal < 1 || mTotal < 0) {
     return { ok: false, score: 20, flags: 1, hard: true, reason: "TIMING_INVALID" };
+  }
+  // Note: allow small negative dTotal from backwards NTP wall-clock steps (bounded below by Math.abs(wTotal - dTotal))!
+  if (strictFields && (!Number.isFinite(dTotal) || !Number.isFinite(wMaxGap) || wMaxGap < 0)) {
+    return { ok: false, score: 20, flags: 1, hard: true, reason: "TIMING_FIELDS_MISSING" };
   }
   if (wTotal > profile.maxAuditBurstMs + mobilePad) {
     return {
@@ -665,6 +718,9 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     return { ok: false, score: 12, flags: 1024, hard: true, reason: "NATIVE_TOSTRING_TAMPER" };
   }
   const ifr = Array.isArray(m.if) ? m.if : [];
+  if (ifr.length < 6) {
+    return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
+  }
   const netHookBad = ifr.length >= 7 && ifr[6] !== 0 && !isMobileIab;
   if (ifr[0] !== 1 || ifr[1] !== 1 || ifr[3] !== 0 || netHookBad) {
     return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
@@ -686,12 +742,15 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     return { ok: false, score: 14, flags: 2048, hard: true, reason: "WORKER_INTEGRITY_FAILED" };
   }
   const pl = String(m.pl || "");
-  if (w.pl && pl && w.pl !== pl) {
+  if (w.pl && (!pl || w.pl !== pl)) {
     return { ok: false, score: 14, flags: 2048, hard: true, reason: "WORKER_PLATFORM_MISMATCH" };
   }
 
   // 3) Viewport Geometry (100% Server-Side, mobile/fullscreen/Firefox/Wayland-safe)
   const gm = Array.isArray(m.gm) ? m.gm : [];
+  if (strictFields && (gm.length < 10 || gm.slice(0, 10).some((v) => typeof v !== "number" || !Number.isFinite(v)))) {
+    return { ok: false, score: 10, flags: 4096, hard: true, reason: "VIEWPORT_GEOMETRY_MISSING" };
+  }
   if (gm.length >= 10) {
     const [ow, oh, iw, ih, sw, sh, , , mtp, fs] = gm.map(Number);
     const mobileGeom = isMobile || mtp > 1;
@@ -729,7 +788,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const gl = Array.isArray(m.gl) ? m.gl : [];
   const glClearH = gl[0];
   const wrStr = String(gl[2] || "");
-  const glMs = Number(gl[4]);
+  const glMs = typeof gl[4] === "number" ? gl[4] : Number.NaN;
   const glPx = gl[5];
   const glPx2 = gl[6];
   if (typeof glClearH === "string" && glClearH) {
@@ -784,10 +843,14 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const uaWin = /Windows NT/i.test(ua);
   const uaMac = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad/i.test(ua);
   const uaLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+  const effPl = pl || String(w.pl || "");
+  if (strictFields && (uaWin || uaMac || uaLinux) && !effPl) {
+    return { ok: false, score: 12, flags: 512, hard: true, reason: "OS_PLATFORM_MISSING" };
+  }
   if (
-    (uaLinux && (pl.startsWith("Win") || pl === "MacIntel")) ||
-    (uaWin && (pl.startsWith("Linux") || pl === "MacIntel")) ||
-    (uaMac && (pl.startsWith("Win") || pl.startsWith("Linux")))
+    (uaLinux && (effPl.startsWith("Win") || effPl === "MacIntel")) ||
+    (uaWin && (effPl.startsWith("Linux") || effPl === "MacIntel")) ||
+    (uaMac && (effPl.startsWith("Win") || effPl.startsWith("Linux")))
   ) {
     return { ok: false, score: 12, flags: 512, hard: true, reason: "OS_PLATFORM_LIE" };
   }
@@ -806,7 +869,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     wr: wrStr,
     workerWr: String(w.wr || ""),
     glMs,
-    workerGpuMs: Number(w.wg),
+    workerGpuMs: typeof w.wg === "number" ? w.wg : Number.NaN,
     cpuRatio,
     glPx,
     glPx2,

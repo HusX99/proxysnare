@@ -180,6 +180,7 @@ export type ProxySnareStoreOptions =
 export interface ProxySnareMiddlewareBaseOptions extends ProxySnareEngineOptions {
   basePath?: string;
   exposeDebugHeaders?: boolean;
+  silentReject?: boolean;
   maxBodyBytes?: number;
   bodyReadTimeoutMs?: number;
   parseReqBody?: boolean;

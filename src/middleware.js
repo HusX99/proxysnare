@@ -309,7 +309,7 @@ function validateHandshakeClientHeaders(
     if (isCliOrProxyUa(ua, secChUa)) {
       return { ok: false, status: 403, error: "NON_BROWSER_HANDSHAKE_DENIED" };
     }
-    const secChPlat = String(headers["sec-ch-ua-platform"] || "").replace(/"/g, "").toLowerCase();
+    const secChPlat = String(headers["sec-ch-ua-platform"] || "").replace(/"/g, "").trim().toLowerCase();
     if (secChPlat) {
       const uaLinux = ua.includes("Linux") && !ua.includes("Android");
       const uaWin = ua.includes("Windows NT");
@@ -445,7 +445,7 @@ function createProxySnareMiddleware(options = {}) {
   const requireScriptSecChUa = Boolean(options.requireScriptSecChUa);
   const scriptPathsSet = new Set(
     Array.isArray(options.scriptPaths)
-      ? options.scriptPaths.map((p) => normalizePathname(String(p || ""))).filter(Boolean)
+      ? options.scriptPaths.map((p) => normalizePathname(String(p || "")).toLowerCase()).filter(Boolean)
       : []
   );
   const honeytrapPrefixes = Array.isArray(options.honeytrapPrefixes)
@@ -2321,7 +2321,7 @@ function createProxySnareMiddleware(options = {}) {
         sendJson(res, 404, { ok: false, error: "NOT_FOUND" }, { "Cache-Control": "no-store" }, req.method === "HEAD", req);
         return true;
       }
-      if (scriptPathsSet.size > 0 && scriptPathsSet.has(pathname)) {
+      if (scriptPathsSet.size > 0 && scriptPathsSet.has(pathname.toLowerCase())) {
         if (req.method !== "GET" && req.method !== "HEAD") {
           const { expressTrustsProxy, remoteInTrustedProxies } = getTrustInfo();
           const ip = engine.extractClientIp(req, expressTrustsProxy, remoteInTrustedProxies);
@@ -3064,7 +3064,7 @@ function createProxySnareMiddleware(options = {}) {
   Object.defineProperty(handle, "_setCleanRawPath", { value: (req, p) => { cleanRawPathCache.set(req, p); }, enumerable: false });
   Object.defineProperty(handle, "_getCleanRawPath", { value: (req) => cleanRawPathCache.get(req), enumerable: false });
   Object.defineProperty(handle, "_staticGuardJs", { value: staticGuardJs, enumerable: false });
-  Object.defineProperty(handle, "_hasScriptPath", { value: (p) => scriptPathsSet.size > 0 && scriptPathsSet.has(p), enumerable: false });
+  Object.defineProperty(handle, "_hasScriptPath", { value: (p) => scriptPathsSet.size > 0 && scriptPathsSet.has(String(p || "").toLowerCase()), enumerable: false });
   handle.captureRawBody = (req, _res, buf) => {
     if (buf) req.rawBody = Buffer.from(buf);
   };
@@ -3126,6 +3126,90 @@ function findTagInsertIndex(html, tagName, lowHtml) {
   return -1;
 }
 
+function stripHtmlComments(s) {
+  if (s.indexOf("<!--") < 0) return s;
+  let out = "";
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const lt = s.indexOf("<", i);
+    if (lt < 0) {
+      out += s.slice(i);
+      break;
+    }
+    out += s.slice(i, lt);
+    if (s.startsWith("<!--", lt)) {
+      let end = -1;
+      if (s.charCodeAt(lt + 4) === 62) {
+        end = lt + 5;
+      } else if (s.startsWith("->", lt + 4)) {
+        end = lt + 6;
+      } else {
+        let j = lt + 4;
+        while (j < n) {
+          const d = s.indexOf("--", j);
+          if (d < 0) break;
+          if (s.charCodeAt(d + 2) === 62) {
+            end = d + 3;
+            break;
+          }
+          if (s.charCodeAt(d + 2) === 33 && s.charCodeAt(d + 3) === 62) {
+            end = d + 4;
+            break;
+          }
+          j = d + 2;
+        }
+      }
+      // Replace real comments with ">" (breaks [^<>]* so commented tokens cannot stitch fake <script src=...> tags)
+      out += ">";
+      i = end < 0 ? n : end;
+      continue;
+    }
+    const nextCh = s.charCodeAt(lt + 1);
+    const isTag =
+      (nextCh >= 65 && nextCh <= 90) ||
+      (nextCh >= 97 && nextCh <= 122) ||
+      nextCh === 47 ||
+      nextCh === 33 ||
+      nextCh === 63;
+    if (!isTag) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    let j = lt + 1;
+    let quote = 0;
+    while (j < n) {
+      const c = s.charCodeAt(j);
+      if (quote) {
+        if (c === quote) quote = 0;
+      } else if (c === 34 || c === 39) {
+        quote = c;
+      } else if (c === 62) {
+        j++;
+        break;
+      }
+      j++;
+    }
+    const tagChunk = s.slice(lt, j);
+    out += tagChunk;
+    i = j;
+    const rm = /^<(script|style|textarea|title|xmp)(?=[\s/>]|$)/i.exec(tagChunk);
+    if (rm) {
+      const closeRe = new RegExp(`</${rm[1]}(?:[\\t\\n\\f\\r /][^>]*)?>`, "gi");
+      closeRe.lastIndex = i;
+      const cm = closeRe.exec(s);
+      if (cm) {
+        out += cm[0];
+        i = cm.index + cm[0].length;
+      } else {
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 const SCRIPT_SRC_RE_CACHE = new Map();
 function hasScriptSrc(html, baseSrc, lowHtml) {
   if (lowHtml && !lowHtml.includes(asciiLower(baseSrc))) return false;
@@ -3140,7 +3224,8 @@ function hasScriptSrc(html, baseSrc, lowHtml) {
     SCRIPT_SRC_RE_CACHE.set(baseSrc, entry);
   }
   if (!lowHtml && !entry.fastRe.test(html)) return false;
-  return entry.tagRe.test(html);
+  const effectiveHtml = html.indexOf("<!--") >= 0 ? stripHtmlComments(html) : html;
+  return entry.tagRe.test(effectiveHtml);
 }
 
 const EMPTY_SCRIPT_TAG_RE = /<script\b[^<>]*>\s*<\/script>\s*/gi;
@@ -3526,7 +3611,32 @@ function createProxySnareServer(options = {}) {
         if (await middleware(req, res)) return true;
         return false;
       }
-      if (htmlBootstrapProbe || staticAssetProbe) return false;
+      if (htmlBootstrapProbe || staticAssetProbe) {
+        if (middleware.engine.rateLimiter) {
+          const probeIp = middleware.engine.extractClientIp(req, null, getFromTp());
+          const rl = middleware.engine.rateLimiter.check({
+            ip: probeIp,
+            userAgent: req.headers["user-agent"] || "",
+            recordHit: htmlBootstrapProbe,
+          });
+          if (rl.blocked) {
+            const retrySec = Math.max(1, Math.ceil((rl.retryAfterMs || 1_000) / 1000));
+            const rlBody = exposeDebugHeaders
+              ? { ok: false, error: "TRIAL_RATE_LIMITED", retryAfterSec: retrySec }
+              : { ok: false, error: "REPEATER_OR_PROXY_BLOCKED" };
+            sendJson(
+              res,
+              429,
+              rlBody,
+              { "Retry-After": String(retrySec), "Cache-Control": "no-store", "X-PS-Denied": "1" },
+              req.method === "HEAD",
+              req
+            );
+            return true;
+          }
+        }
+        return false;
+      }
       return Boolean(await middleware(req, res));
     };
 
@@ -3626,6 +3736,23 @@ function createProxySnareServer(options = {}) {
                 return;
               }
               responded = true;
+              const probePath = middleware._getPrePath(req) || normalizePathname(req.url || "/");
+              const probeIp = middleware.engine.extractClientIp(req, null, getFromTp());
+              // Never lock out real humans on non-JSON document/media navigations (PDF/images/404s) or missing static assets, or 5xx errors!
+              const isJsonApiMime = mimeEssence === "application/json" || mimeEssence.endsWith("+json");
+              const isBenignProbe = htmlBootstrapProbe
+                ? !isJsonApiMime
+                : (statusCode === 404 || statusCode === 410) && !isJsonApiMime;
+              if (statusCode < 500 && !isBenignProbe) {
+                try {
+                  middleware.engine.recordProbeViolation({
+                    ip: probeIp,
+                    userAgent: req.headers["user-agent"] || "",
+                    path: probePath,
+                    reason: "WILDCARD_PROBE_NON_ASSET",
+                  });
+                } catch {}
+              }
               if (typeof options.onDetect === "function") {
                 try {
                   const enforceScore = middleware.engine.mode === "strict" || middleware.engine.mode === "paranoid" ? 8 : 6;
@@ -3640,8 +3767,8 @@ function createProxySnareServer(options = {}) {
                     canaryAck: null,
                     rehandshakeRecommended: false,
                     method: req.method,
-                    path: middleware._getPrePath(req) || normalizePathname(req.url || "/"),
-                    ip: middleware.engine.extractClientIp(req),
+                    path: probePath,
+                    ip: probeIp,
                     sessionId: null,
                   });
                 } catch {}

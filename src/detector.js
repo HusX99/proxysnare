@@ -460,8 +460,9 @@ function stripSchemeAndAuthority(rawUrl) {
   let s = String(rawUrl || "/").trimStart();
   if (!s) return "/";
   if (s.charCodeAt(0) === 47) return s;
-  if (/^https?:\/\//i.test(s)) {
-    const afterScheme = s.indexOf("://") + 3;
+  if (/^https?:[\\/]+/i.test(s)) {
+    let afterScheme = s.indexOf(":") + 1;
+    while (afterScheme < s.length && (s[afterScheme] === "/" || s[afterScheme] === "\\")) afterScheme++;
     const slashIdx = s.indexOf("/", afterScheme);
     const backslashIdx = s.indexOf("\\", afterScheme);
     const qIdx = s.indexOf("?", afterScheme);
@@ -581,32 +582,56 @@ function expandPathCandidates(rawUrl) {
     set.add(n2);
     set.add(trimSegmentNoise(n1));
     set.add(trimSegmentNoise(n2));
+    const spaceTrimmed = String(decVal || "/")
+      .replace(/\0/g, "")
+      .replace(/\\/g, "/")
+      .split("/")
+      .map((seg) => stripMatrixParam(seg).trimEnd())
+      .join("/");
+    if (spaceTrimmed !== decVal) {
+      const n3 = normalizeDecodedPathname(spaceTrimmed);
+      set.add(n3);
+      set.add(trimSegmentNoise(n3));
+    }
   };
 
-  addRawOnly(rawPath);
+  const expandSinglePath = (pStr) => {
+    addRawOnly(pStr);
+    // Decode pStr in at most 2 passes total (splitting on literal '#' decodes disjoint halves with zero overlap!)
+    const rawHash = pStr.indexOf("#");
+    let dec;
+    if (rawHash >= 0) {
+      const rawBefore = pStr.slice(0, rawHash);
+      addRawOnly(rawBefore);
+      const decBefore = decodePercent2(rawBefore);
+      addDecoded(decBefore);
+      const decAfter = decodePercent2(pStr.slice(rawHash + 1));
+      dec = `${decBefore}#${decAfter}`;
+    } else {
+      dec = decodePercent2(pStr);
+    }
+    addDecoded(dec);
 
-  // Decode rawPath in at most 2 passes total (splitting on literal '#' decodes disjoint halves with zero overlap!)
-  const rawHash = rawPath.indexOf("#");
-  let dec;
-  if (rawHash >= 0) {
-    const rawBefore = rawPath.slice(0, rawHash);
-    addRawOnly(rawBefore);
-    const decBefore = decodePercent2(rawBefore);
-    addDecoded(decBefore);
-    const decAfter = decodePercent2(rawPath.slice(rawHash + 1));
-    dec = `${decBefore}#${decAfter}`;
-  } else {
-    dec = decodePercent2(rawPath);
+    const nullIdx = dec.indexOf("\0");
+    if (nullIdx >= 0) addDecoded(dec.slice(0, nullIdx));
+
+    const decQ = dec.indexOf("?");
+    if (decQ >= 0) addDecoded(dec.slice(0, decQ));
+    const decH = dec.indexOf("#");
+    if (decH >= 0) addDecoded(dec.slice(0, decH));
+  };
+
+  expandSinglePath(rawPath);
+  if (/^[\\/]{2,}/.test(rawPath)) {
+    let lead = 0;
+    while (lead < rawPath.length && (rawPath[lead] === "/" || rawPath[lead] === "\\")) lead++;
+    const nextSlash = rawPath.indexOf("/", lead);
+    const nextBackslash = rawPath.indexOf("\\", lead);
+    const cuts = [nextSlash, nextBackslash].filter((i) => i >= 0);
+    if (cuts.length > 0) {
+      expandSinglePath(rawPath.slice(Math.min(...cuts)));
+    }
   }
-  addDecoded(dec);
-
-  const nullIdx = dec.indexOf("\0");
-  if (nullIdx >= 0) addDecoded(dec.slice(0, nullIdx));
-
-  const decQ = dec.indexOf("?");
-  if (decQ >= 0) addDecoded(dec.slice(0, decQ));
-  const decH = dec.indexOf("#");
-  if (decH >= 0) addDecoded(dec.slice(0, decH));
 
   return Array.from(set);
 }
@@ -663,9 +688,43 @@ function isPathProtected(rawUrl, protectedPaths, preCompiled = false) {
   return matchesCompiledRules(expandPathCandidates(rawUrl), rules);
 }
 
+const IPV4_MAPPED_PREFIX = 0xffffn << 32n;
+const IPV4_MAPPED_MASK = ((1n << 96n) - 1n) << 32n;
+
+function stripIpv6Decorations(raw) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (!s || !s.includes(":")) return s;
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  const pct = s.indexOf("%");
+  if (pct >= 0) s = s.slice(0, pct);
+  return s;
+}
+
 function normalizeIp(ip) {
-  const s = String(ip || "").trim().toLowerCase().replace(/^::ffff:/, "");
-  return s === "::1" ? "127.0.0.1" : s;
+  let s = stripIpv6Decorations(ip);
+  if (!s) return "";
+  if (s === "::1") return "127.0.0.1";
+  if (s.startsWith("::ffff:")) {
+    const rest = s.slice(7);
+    if (parseIpv4Int(rest) !== null) return rest;
+  }
+  if (s.includes(":")) {
+    const v6 = parseIpv6BigInt(s);
+    if (v6 !== null) {
+      if (v6 === 1n) return "127.0.0.1";
+      if ((v6 & IPV4_MAPPED_MASK) === IPV4_MAPPED_PREFIX) {
+        const v4 = Number(v6 & 0xffffffffn);
+        return `${(v4 >>> 24) & 255}.${(v4 >>> 16) & 255}.${(v4 >>> 8) & 255}.${v4 & 255}`;
+      }
+    }
+  }
+  return s;
+}
+
+function isValidIpLiteral(ip) {
+  const s = stripIpv6Decorations(ip);
+  if (!s) return false;
+  return s.includes(":") ? parseIpv6BigInt(s) !== null : parseIpv4Int(s) !== null;
 }
 
 function parseIpv4Int(ip) {
@@ -673,7 +732,7 @@ function parseIpv4Int(ip) {
   if (parts.length !== 4) return null;
   let n = 0;
   for (const p of parts) {
-    if (!/^\d{1,3}$/.test(p)) return null;
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(p)) return null;
     const v = Number(p);
     if (v < 0 || v > 255) return null;
     n = (n << 8) | v;
@@ -682,7 +741,7 @@ function parseIpv4Int(ip) {
 }
 
 function parseIpv6BigInt(ip) {
-  let s = String(ip || "").trim().toLowerCase();
+  let s = stripIpv6Decorations(ip);
   if (!s.includes(":")) return null;
   const lastColon = s.lastIndexOf(":");
   if (lastColon >= 0 && s.slice(lastColon + 1).includes(".")) {
@@ -698,7 +757,7 @@ function parseIpv6BigInt(ip) {
   const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
   const missing = 8 - (left.length + right.length);
   if (halves.length === 1 && missing !== 0) return null;
-  if (halves.length === 2 && missing < 0) return null;
+  if (halves.length === 2 && missing < 1) return null;
   const groups = [...left, ...Array(Math.max(0, missing)).fill("0"), ...right];
   if (groups.length !== 8) return null;
   let acc = 0n;
@@ -763,8 +822,8 @@ function compileTrustedProxies(spec) {
       const raw = String(ip || "").trim().toLowerCase();
       const norm = normalizeIp(raw);
       if (exact.has(norm)) return true;
-      // Fast IPv4 / ::ffff:-mapped IPv4 path: skip BigInt & IPv6 CIDR loops unless a configured IPv6 CIDR actually overlaps ::ffff:0:0/96!
-      if (!norm.includes(":") && (raw === norm || raw.startsWith("::ffff:"))) {
+      // Fast IPv4 / IPv4-mapped IPv6 path: skip BigInt & IPv6 CIDR loops unless a configured IPv6 CIDR actually overlaps ::ffff:0:0/96!
+      if (!norm.includes(":")) {
         if (cidrsV4.length > 0 || hasMappedV6Cidrs) {
           const v4 = parseIpv4Int(norm);
           if (v4 !== null) {
@@ -781,7 +840,7 @@ function compileTrustedProxies(spec) {
             }
           }
         }
-        return false;
+        if (!hasV6Rules || !raw.includes(":")) return false;
       }
       if (hasV6Rules) {
         const rawV6 = parseIpv6BigInt(raw);
@@ -814,6 +873,9 @@ function extractClientIp(req, trustedProxies, expressTrustsProxy = null, prechec
         const comma = xff.lastIndexOf(",", end - 1);
         const hop = xff.slice(comma + 1, end).trim();
         if (hop) {
+          if (!isValidIpLiteral(hop)) {
+            return normalizeIp(remoteRaw) || "unknown";
+          }
           firstNonEmpty = hop;
           if (!trustedProxies.has(hop)) return normalizeIp(hop);
         }
@@ -935,6 +997,7 @@ function createProxySnareEngine(options = {}) {
   if (rawSecret === null && options.signingKeyPair) {
     const privDer = signingKeys.privateKey.export({ format: "der", type: "pkcs8" });
     secret = crypto.createHash("sha256").update("PS_BOOT_SECRET_V1|").update(privDer).digest();
+    privDer.fill(0);
   }
   const threshold = positiveFinite(options.threshold, preset.threshold, "threshold");
   const freshnessMs = positiveFinite(options.freshnessMs, preset.freshnessMs, "freshnessMs");
@@ -1212,6 +1275,15 @@ function createProxySnareEngine(options = {}) {
       return { ok: false, error: "BOOT_TOKEN_INVALID" };
     }
     if (rec.exp <= now) return { ok: false, error: "BOOT_TOKEN_EXPIRED" };
+    if (bindIp && rec.ip !== normalizeIp(ip)) {
+      return { ok: false, error: "BOOT_TOKEN_IP_MISMATCH" };
+    }
+    if (!safeEqualHex(rec.uaHash, sha256Hex(userAgent || ""))) {
+      return { ok: false, error: "BOOT_TOKEN_UA_MISMATCH" };
+    }
+    if (!verifyPowSolution(powPrefix, rec.challenge, powNonce || "", rec.difficulty)) {
+      return { ok: false, error: "HANDSHAKE_POW_INVALID" };
+    }
     if (usedBootTokens.size >= maxBootTokens) {
       for (const [k, exp] of usedBootTokens) {
         if (exp <= now) usedBootTokens.delete(k);
@@ -1223,15 +1295,6 @@ function createProxySnareEngine(options = {}) {
     }
     // Monotonic fixed expiry >= rec.exp preserves strict insertion-order == expiry-order for O(1) head-pruning without EVER evicting unexpired tokens!
     usedBootTokens.set(tokenId, now + Math.max(60_000, bootTokenTtlMs));
-    if (bindIp && rec.ip !== normalizeIp(ip)) {
-      return { ok: false, error: "BOOT_TOKEN_IP_MISMATCH" };
-    }
-    if (!safeEqualHex(rec.uaHash, sha256Hex(userAgent || ""))) {
-      return { ok: false, error: "BOOT_TOKEN_UA_MISMATCH" };
-    }
-    if (!verifyPowSolution(powPrefix, rec.challenge, powNonce || "", rec.difficulty)) {
-      return { ok: false, error: "HANDSHAKE_POW_INVALID" };
-    }
     return { ok: true, tokenId: tokenId.toLowerCase(), challenge: rec.challenge, difficulty: rec.difficulty };
   }
 
@@ -1617,7 +1680,7 @@ function createProxySnareEngine(options = {}) {
     const cl = h["content-length"] || "";
     const secFetchSite = (h["sec-fetch-site"] || "").toLowerCase();
     const secFetchMode = (h["sec-fetch-mode"] || "").toLowerCase();
-    const secChPlatform = (h["sec-ch-ua-platform"] || "").replace(/"/g, "").toLowerCase();
+    const secChPlatform = (h["sec-ch-ua-platform"] || "").replace(/"/g, "").trim().toLowerCase();
     const originHdr = (h["origin"] || "").trim().toLowerCase();
 
     // --- Signal 1: Explicit Proxy Leakage, Path Override & HTTP Request Smuggling (runs BEFORE OPTIONS exemption!) ---

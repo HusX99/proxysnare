@@ -63,7 +63,7 @@
     "url": "https://github.com/HusX99/proxysnare/issues"
   },
   "scripts": {
-    "test": "node --test test/proxysnare.test.js",
+    "test": "node --test test/proxysnare.test.js test/fuzz-invariants.test.js",
     "demo": "node bin/proxysnare.js demo",
     "bench": "node benchmarks/run_unbiased_benchmark.js",
     "build:release": "node scripts/build-release.js"
