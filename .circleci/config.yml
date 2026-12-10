@@ -1,4 +1,5 @@
-# CircleCI v2.1 configuration — Hybrid Multi-Distro Linux Packaging & Verification Matrix
+# CircleCI v2.1 configuration — Linux Native Packaging & 5-Distro Smoke Matrix
+# Complementary to GitHub Actions (zero overlap with GHA Node 20/22/Windows/macOS test suites).
 version: 2.1
 
 commands:
@@ -35,15 +36,11 @@ jobs:
       - checkout
 
       - run:
-          name: Checkout matching VeilBreak sibling repository for unified guard verification
+          name: Checkout matching VeilBreak sibling repository for unified guard bundle
           command: |
             VB_URL="https://github.com/HusX99/veilbreak.git"
-            CAND="${CIRCLE_BRANCH:-${CIRCLE_TAG:-main}}"
-            if [ -n "${CIRCLE_TAG:-}" ]; then
-              VB_TAGS="$(git ls-remote --tags --refs --sort=v:refname "$VB_URL" 'refs/tags/v*')"
-              LATEST_VB_TAG="$(printf '%s\n' "$VB_TAGS" | awk '{print $2}' | sed 's|^refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | tail -n 1 || true)"
-              VB_BRANCH="${LATEST_VB_TAG:-main}"
-            elif git ls-remote --exit-code --heads "$VB_URL" "refs/heads/${CAND}" >/dev/null 2>&1; then
+            CAND="${CIRCLE_BRANCH:-main}"
+            if git ls-remote --exit-code --heads "$VB_URL" "refs/heads/${CAND}" >/dev/null 2>&1; then
               VB_BRANCH="$CAND"
             else
               VB_BRANCH="main"
@@ -51,8 +48,9 @@ jobs:
             git clone --depth 1 --branch "$VB_BRANCH" "$VB_URL" ~/workspace/veilbreak
 
       - run:
-          name: Build standalone release bundles & verify npm tarball allowlist
+          name: Build standalone release bundles & native .deb/.rpm/.apk packages (nFPM v2.49.0)
           command: |
+            set -euo pipefail
             npm run build:release
             head -n 1 dist/proxysnare-cli.cjs | grep -qx '#!/usr/bin/env node'
             ./dist/proxysnare-cli.cjs --help >/dev/null
@@ -60,35 +58,7 @@ jobs:
             echo "proxysnare-unified-guard.js size: ${unified_bytes} bytes"
             [ "$unified_bytes" -lt 315000 ]
             (cd dist && sha256sum -c SHA256SUMS.txt)
-            pack_json="$(npm pack --dry-run --json)"
-            printf '%s\n' "$pack_json" | node -e '
-              const fs = require("node:fs");
-              const data = JSON.parse(fs.readFileSync(0, "utf8"));
-              if (!Array.isArray(data) || !Array.isArray(data[0]?.files)) {
-                console.error("ERROR: Unexpected npm pack --dry-run --json structure");
-                process.exit(1);
-              }
-              const allowed = (p) =>
-                p === "package.json" ||
-                p === "LICENSE" ||
-                p === "README.md" ||
-                p.startsWith("src/") ||
-                p.startsWith("bin/") ||
-                p.startsWith("docs/") ||
-                p.startsWith("assets/");
-              const bad = data[0].files
-                .map((f) => String(f.path || "").replace(/^\.\//, ""))
-                .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));
-              if (bad.length) {
-                console.error("ERROR: Unexpected artifact(s) leaked into npm tarball:", bad);
-                process.exit(1);
-              }
-              console.log("Verified clean npm tarball (" + data[0].files.length + " files)");
-            '
 
-      - run:
-          name: Build native .deb, .rpm, and .apk packages via pinned nFPM v2.49.0
-          command: |
             NFPM_VERSION="2.49.0"
             NFPM_SHA256="2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
             mkdir -p /tmp/nfpm /tmp/proxysnare-artifacts
@@ -112,26 +82,6 @@ jobs:
               sha256sum -c SHA256SUMS.txt
             )
             rm -rf dist /tmp/nfpm
-
-      - restore_cache:
-          keys:
-            - proxysnare-ts-v2-{{ arch }}-{{ checksum "package.json" }}
-            - proxysnare-ts-v2-{{ arch }}-
-
-      - run:
-          name: Install TypeScript compiler for strict declaration checks
-          command: npm install --no-save typescript @types/node
-
-      - save_cache:
-          key: proxysnare-ts-v2-{{ arch }}-{{ checksum "package.json" }}
-          paths:
-            - node_modules
-
-      - run:
-          name: Run full ProxySnare + Unified VeilBreak test & TypeScript suite
-          environment:
-            CI_REQUIRE_TSC: "1"
-          command: npm test
 
       - persist_to_workspace:
           root: /tmp/proxysnare-artifacts
@@ -157,7 +107,7 @@ jobs:
           shell: /bin/sh -eu
           command: |
             export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates tar gzip
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates tar gzip
       - attach_workspace:
           at: /tmp/proxysnare-pkg
       - run:
@@ -167,8 +117,7 @@ jobs:
             export DEBIAN_FRONTEND=noninteractive
             dpkg-deb -c ./proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/LICENSE'
             dpkg-deb -c ./proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/README.md'
-            apt-get update
-            apt-get install -y --no-install-recommends ./proxysnare_*.deb
+            apt-get install -y -qq --no-install-recommends ./proxysnare_*.deb
       - smoke-verify-installed
 
   verify-ubuntu-2404:
@@ -178,11 +127,11 @@ jobs:
     working_directory: /tmp/proxysnare-pkg
     steps:
       - run:
-          name: Install workspace prerequisites (ca-certificates, tar, gzip)
+          name: Install workspace prerequisites (ca-certificates, tar, gzip, curl, gnupg)
           shell: /bin/sh -eu
           command: |
             export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates tar gzip
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates tar gzip curl gnupg
       - attach_workspace:
           at: /tmp/proxysnare-pkg
       - run:
@@ -190,22 +139,20 @@ jobs:
           shell: /bin/sh -eu
           command: |
             export DEBIAN_FRONTEND=noninteractive
-            apt-get update
             cand="$(apt-cache policy nodejs | awk '/Candidate:/ {print $2}')"
             major="$(printf '%s\n' "${cand:-0}" | sed -E 's/^([0-9]+:)?([0-9]+).*/\2/')"
             case "$major" in ''|*[!0-9]*) major=0 ;; esac
             echo "Ubuntu 24.04 default apt nodejs candidate: ${cand:-none} (major=${major})"
             if [ "$major" -lt 20 ]; then
-              apt-get install -y --no-install-recommends ca-certificates curl gnupg
               install -d -m 0755 /etc/apt/keyrings
               curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
                 | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
               printf '%s\n' "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
                 > /etc/apt/sources.list.d/nodesource.list
-              apt-get update
+              apt-get update -qq
             fi
             dpkg-deb -c ./proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/LICENSE'
-            apt-get install -y --no-install-recommends ./proxysnare_*.deb
+            apt-get install -y -qq --no-install-recommends ./proxysnare_*.deb
       - smoke-verify-installed
 
   verify-fedora-42:
@@ -275,37 +222,19 @@ jobs:
 workflows:
   ci:
     jobs:
-      - build-and-test:
-          filters:
-            tags:
-              only: /^v.*/
+      - build-and-test
       - verify-debian-13:
           requires:
             - build-and-test
-          filters:
-            tags:
-              only: /^v.*/
       - verify-ubuntu-2404:
           requires:
             - build-and-test
-          filters:
-            tags:
-              only: /^v.*/
       - verify-fedora-42:
           requires:
             - build-and-test
-          filters:
-            tags:
-              only: /^v.*/
       - verify-rocky-9:
           requires:
             - build-and-test
-          filters:
-            tags:
-              only: /^v.*/
       - verify-alpine-321:
           requires:
             - build-and-test
-          filters:
-            tags:
-              only: /^v.*/

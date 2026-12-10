@@ -2,8 +2,7 @@ name: Security
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
   schedule:
     - cron: "0 6 * * 1"
@@ -11,6 +10,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   trivy-fs:
@@ -20,41 +23,87 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - name: Run Trivy filesystem scan (SARIF report)
-        uses: aquasecurity/trivy-action@v0.36.0
+      - name: Run single-pass Trivy filesystem scan (vuln, secret, misconfig -> SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "fs"
           scan-ref: "."
+          scanners: "vuln,secret,misconfig"
           format: "sarif"
           output: "trivy-results.sarif"
           ignore-unfixed: true
           exit-code: "0"
+          hide-progress: true
 
       - name: Upload Trivy SARIF report to GitHub Code Scanning
-        if: always() && hashFiles('trivy-results.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: "trivy-results.sarif"
 
-      - name: Enforce hard CRITICAL CVE gate (Trivy FS)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: "fs"
-          scan-ref: "."
-          format: "table"
-          severity: "CRITICAL"
-          ignore-unfixed: true
-          exit-code: "1"
+      - name: Enforce CRITICAL gate from single-pass SARIF
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const sarif = JSON.parse(fs.readFileSync("trivy-results.sarif", "utf8"));
+            if (!Array.isArray(sarif.runs) || sarif.runs.length === 0) {
+              console.error("ERROR: Trivy SARIF report contains no runs (failing closed).");
+              process.exit(1);
+            }
+            const critMsgRe = /(?:^|\r?\n)Severity:[ \t]*CRITICAL\b/i;
+            const critical = [];
+            for (const run of sarif.runs) {
+              const rules = new Map();
+              for (const r of run?.tool?.driver?.rules || []) {
+                if (r && typeof r.id === "string") rules.set(r.id, r);
+              }
+              for (const res of run?.results || []) {
+                const rid = String(res?.ruleId || "");
+                const msg = String(res?.message?.text || "");
+                const ruleProps = rules.get(rid)?.properties || {};
+                const resProps = res?.properties || {};
+                const tags = [
+                  ...(Array.isArray(ruleProps.tags) ? ruleProps.tags : []),
+                  ...(Array.isArray(resProps.tags) ? resProps.tags : []),
+                ].map((t) => String(t).toUpperCase());
+                const sevLabel = String(resProps.severity || ruleProps.severity || "").toUpperCase();
+                const score = resProps["security-severity"] ?? ruleProps["security-severity"] ?? "n/a";
+                if (tags.includes("CRITICAL") || sevLabel === "CRITICAL" || critMsgRe.test(msg)) {
+                  const firstLine = (msg.split(/\r?\n/)[0] || "(no message)").trim();
+                  critical.push(`${rid} (cvss=${score}): ${firstLine}`);
+                }
+              }
+            }
+            if (critical.length > 0) {
+              console.error("ERROR: Trivy found CRITICAL issue(s):");
+              for (const item of critical) console.error(`  - ${item}`);
+              process.exit(1);
+            }
+            console.log("Trivy single-pass CRITICAL gate passed (0 CRITICAL findings).");
+          '
 
   gitleaks:
     name: Gitleaks Secret Scan (v8.30.1)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Run pinned Gitleaks v8.30.1 scan
+      - name: Run pinned Gitleaks v8.30.1 scan (working tree + git history)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           GITLEAKS_VERSION="8.30.1"
@@ -65,16 +114,30 @@ jobs:
             -o /tmp/gitleaks/gitleaks.tar.gz
           printf '%s  /tmp/gitleaks/gitleaks.tar.gz\n' "$GITLEAKS_SHA256" | sha256sum -c -
           tar -xzf /tmp/gitleaks/gitleaks.tar.gz -C /tmp/gitleaks gitleaks
-          /tmp/gitleaks/gitleaks version
-          /tmp/gitleaks/gitleaks dir . --no-banner --redact
+          GL="/tmp/gitleaks/gitleaks"
+          "$GL" version
+          "$GL" dir . --no-banner --redact
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] \
+             && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null \
+             && git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+            "$GL" git . --log-opts="--diff-merges=separate ${PR_BASE}..${PR_HEAD}" --no-banner --redact
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] \
+               && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+               && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            "$GL" git . --log-opts="--diff-merges=separate ${PUSH_BEFORE}..${HEAD_SHA}" --no-banner --redact
+          else
+            "$GL" git . --log-opts="--full-history --all --diff-filter=tuxdb --diff-merges=separate" --no-banner --redact
+          fi
 
   node-supply-chain:
     name: Node.js Zero-Dependency & Supply-Chain Verification
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 

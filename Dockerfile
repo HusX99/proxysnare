@@ -14,7 +14,7 @@ RUN node scripts/build-release.js --standalone-only \
 
 FROM node:22-alpine
 
-ARG VERSION=2.2.5
+ARG VERSION=2.2.6
 ARG REVISION=unknown
 
 LABEL org.opencontainers.image.title="ProxySnare" \
@@ -27,7 +27,8 @@ LABEL org.opencontainers.image.title="ProxySnare" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
-RUN rm -rf /usr/local/lib/node_modules/npm \
+RUN apk upgrade --no-cache \
+    && rm -rf /usr/local/lib/node_modules/npm \
            /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm \
            /usr/local/bin/npx \

@@ -2,13 +2,16 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
-    tags: ["v*"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -23,7 +26,7 @@ jobs:
         node: ["20", "22"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: proxysnare
 
@@ -50,21 +53,23 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak for unified shield integration tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ matrix.node }}
 
       - name: Run Node.js test suite
         run: npm test
 
-      - name: Verify CLI help, NL dry-run, bundle/snippet, and standalone release build
+      - name: Verify CLI help, NL dry-run, bundle/snippet, standalone release build & packaging lint
+        if: matrix.node == '22'
         run: |
+          set -euo pipefail
           node bin/proxysnare.js --help >/dev/null
           node bin/proxysnare.js protect --help >/dev/null
           node bin/proxysnare.js explain "block caido and burp repeater on http://localhost:3000 on port 8080" --json >/dev/null
@@ -76,10 +81,20 @@ jobs:
           [ "$unified_bytes" -lt 315000 ]
           ./dist/proxysnare-cli.cjs --help >/dev/null
           (cd dist && sha256sum -c SHA256SUMS.txt >/dev/null)
+          bash -n packaging/aur/PKGBUILD
+          node -e 'JSON.parse(require("node:fs").readFileSync("packaging/scoop/proxysnare.json", "utf8"))'
+          PKG_VER="$(node -p 'require("./package.json").version')"
+          NFPM_VER="$(awk -F'"' '/^version:/ {print $2; exit}' packaging/nfpm.yaml)"
+          if [ "$PKG_VER" != "$NFPM_VER" ]; then
+            echo "ERROR: package.json version ($PKG_VER) != packaging/nfpm.yaml version ($NFPM_VER)" >&2
+            exit 1
+          fi
 
       - name: Verify TypeScript declarations (root + subpath exports)
+        if: matrix.node == '22'
         run: |
-          npm install --no-save typescript @types/node
+          set -euo pipefail
+          npm install --no-save --no-package-lock --ignore-scripts typescript@5.9.3 @types/node@22.20.8
           trap 'rm -f .ci_typecheck.mts' EXIT
           cat <<'EOF' > .ci_typecheck.mts
           import * as root from "proxysnare";
@@ -188,6 +203,7 @@ jobs:
           CI_REQUIRE_TSC=1 node --test --test-name-pattern "61\.|67\." test/proxysnare.test.js
 
       - name: Verify npm tarball hygiene (strict allowlist)
+        if: matrix.node == '22'
         run: |
           pack_json="$(npm pack --dry-run --json)"
           printf '%s\n' "$pack_json" | node -e '
@@ -215,121 +231,6 @@ jobs:
             console.log("Verified clean npm tarball (" + data[0].files.length + " files)");
           '
 
-      - name: Build Linux packages (.deb, .rpm, .apk) via pinned nFPM v2.49.0 & lint packaging templates
-        if: matrix.node == '22'
-        run: |
-          bash -n packaging/aur/PKGBUILD
-          node -e 'JSON.parse(require("node:fs").readFileSync("packaging/scoop/proxysnare.json", "utf8"))'
-          PKG_VER="$(node -p 'require("./package.json").version')"
-          NFPM_VER="$(awk -F'"' '/^version:/ {print $2; exit}' packaging/nfpm.yaml)"
-          if [ "$PKG_VER" != "$NFPM_VER" ]; then
-            echo "ERROR: package.json version ($PKG_VER) != packaging/nfpm.yaml version ($NFPM_VER)" >&2
-            exit 1
-          fi
-          NFPM_VERSION="2.49.0"
-          NFPM_SHA256="2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
-          mkdir -p /tmp/nfpm pkg-out
-          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
-            -o /tmp/nfpm/nfpm.tar.gz
-          printf '%s  /tmp/nfpm/nfpm.tar.gz\n' "$NFPM_SHA256" | sha256sum -c -
-          tar -xzf /tmp/nfpm/nfpm.tar.gz -C /tmp/nfpm nfpm
-          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p deb -t pkg-out/
-          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p rpm -t pkg-out/
-          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p apk -t pkg-out/
-          ls -lh pkg-out/
-
-      - name: Upload Linux packages for downstream container verification
-        if: matrix.node == '22'
-        uses: actions/upload-artifact@v4
-        with:
-          name: proxysnare-linux-packages
-          path: proxysnare/pkg-out/*
-          retention-days: 1
-          if-no-files-found: error
-
-  debian-13-package-check:
-    name: Debian 13 (.deb package smoke)
-    needs: test
-    runs-on: ubuntu-latest
-    container: debian:13-slim
-    steps:
-      - name: Download built Linux packages
-        uses: actions/download-artifact@v4
-        with:
-          name: proxysnare-linux-packages
-          path: packages
-
-      - name: Install .deb and smoke-test CLI inside Debian 13
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          dpkg-deb -c ./packages/proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/LICENSE'
-          dpkg-deb -c ./packages/proxysnare_*.deb | grep -q '/usr/share/doc/proxysnare/README.md'
-          apt-get update
-          apt-get install -y --no-install-recommends ./packages/proxysnare_*.deb
-          node -v
-          proxysnare --help >/dev/null
-          out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
-          printf '%s\n' "$out"
-          printf '%s\n' "$out" | node -e '
-            const fs = require("node:fs");
-            const d = JSON.parse(fs.readFileSync(0, "utf8"));
-            if (!d.ok || d.options?.target !== "http://localhost:3000" || d.options?.mode !== "strict") {
-              process.exit(1);
-            }
-          '
-          test -x /usr/bin/proxysnare
-          test -r /usr/share/proxysnare/proxysnare-guard.js
-          test -r /usr/share/proxysnare/proxysnare-unified-guard.js
-          test -r /usr/share/proxysnare/SRI.txt
-
-  linux-distro-package-smoke:
-    name: Fedora 42 / Rocky 9 / Alpine 3.21 package smoke
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download built Linux packages
-        uses: actions/download-artifact@v4
-        with:
-          name: proxysnare-linux-packages
-          path: packages
-
-      - name: Verify .rpm on Fedora 42
-        run: |
-          docker run --rm -v "$PWD/packages:/pkg:ro" fedora:42 sh -eu -c '
-            dnf install -y --setopt=install_weak_deps=False /pkg/proxysnare-*.rpm
-            node -v
-            proxysnare --help >/dev/null
-            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
-            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
-            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
-            test -r /usr/share/doc/proxysnare/LICENSE
-          '
-
-      - name: Verify .rpm on Rocky Linux 9
-        run: |
-          docker run --rm -v "$PWD/packages:/pkg:ro" rockylinux:9 sh -eu -c '
-            dnf module enable -y nodejs:22
-            dnf install -y --setopt=install_weak_deps=False /pkg/proxysnare-*.rpm
-            node -v
-            proxysnare --help >/dev/null
-            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
-            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
-            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
-            test -r /usr/share/doc/proxysnare/LICENSE
-          '
-
-      - name: Verify .apk on Alpine Linux 3.21
-        run: |
-          docker run --rm -v "$PWD/packages:/pkg:ro" alpine:3.21 sh -eu -c '
-            apk add --no-cache --allow-untrusted /pkg/proxysnare_*.apk
-            node -v
-            proxysnare --help >/dev/null
-            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
-            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
-            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
-            test -r /usr/share/doc/proxysnare/LICENSE
-          '
-
   windows-check:
     name: Node 22 (Windows 2025)
     runs-on: windows-2025
@@ -337,7 +238,7 @@ jobs:
       run:
         working-directory: proxysnare
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: proxysnare
 
@@ -365,13 +266,13 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak for unified shield tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -384,9 +285,13 @@ jobs:
       - name: Verify release build, standalone CLI, and Scoop manifest on Windows
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           npm run build:release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node dist/proxysnare-cli.cjs --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $jsonOut = node dist/proxysnare-cli.cjs explain "protect http://localhost:3000 strict" --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $parsed = $jsonOut | ConvertFrom-Json
           if (-not $parsed.ok -or $parsed.options.target -ne "http://localhost:3000" -or $parsed.options.mode -ne "strict") {
             throw "Unexpected explain output: $jsonOut"
@@ -404,7 +309,7 @@ jobs:
       run:
         working-directory: proxysnare
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: proxysnare
 
@@ -431,13 +336,13 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak for unified shield tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 

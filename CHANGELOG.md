@@ -3,6 +3,12 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.2.6] - 2026-12-10
+
+### Changed
+- Eliminated CI/CD duplication between GitHub Actions and CircleCI: GitHub Actions owns the cross-platform Node 20/22 Linux, Windows, and macOS test matrix with `concurrency` guards and pinned `typescript@5.9.3` / `@types/node@22.20.8`, while CircleCI owns native Linux packaging (`.deb`/`.rpm`/`.apk`) and the 5-distro verification matrix without redundant tag runs.
+- Parallelized release container smoke tests (`verify-packages` matrix), upgraded OIDC npm publishing to Node 24 without floating global `npm@latest`, gated `publish-oci` on `publish`, added prerelease guards and `linux/arm64` Trivy scans, pinned 100% of GitHub Actions to commit SHAs, switched `security.yml` to a single-pass Trivy FS SARIF CRITICAL gate (`vuln,secret,misconfig`) and full-history Gitleaks fallback, and pinned the official Arch AUR Ed25519 host key.
+
 ## [2.2.5] - 2026-12-10
 
 ### Changed
