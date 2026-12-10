@@ -537,7 +537,7 @@ jobs:
             url "${base}/proxysnare-cli.cjs"
             version "${ver}"
             sha256 "${sums["proxysnare-cli.cjs"]}"
-            license "MIT"
+            license "Apache-2.0"
 
             depends_on "node"
 
@@ -735,7 +735,7 @@ jobs:
           pkgdesc="${pkgdesc}"
           arch=('\''any'\'')
           url="${url}"
-          license=('\''MIT'\'')
+          license=('\''Apache-2.0'\'')
           depends=('\''nodejs>=20'\'')
           provides=('\''proxysnare'\'')
           conflicts=('\''proxysnare'\'')
@@ -787,7 +787,7 @@ jobs:
           \tpkgrel = 1
           \turl = ${url}
           \tarch = any
-          \tlicense = MIT
+          \tlicense = Apache-2.0
           \tdepends = nodejs>=20
           \tprovides = proxysnare
           \tconflicts = proxysnare

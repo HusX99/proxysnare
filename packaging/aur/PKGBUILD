@@ -1,17 +1,19 @@
 # Maintainer: Houssem eddine Benazzi <husx99@users.noreply.github.com>
-# Ready-to-publish Arch Linux AUR package template for ProxySnare.
+# Ready-to-publish Arch Linux AUR package template for upcoming Apache-2.0 releases.
+# Note: v2.2.1 was tagged prior to the Apache-2.0 license switch; release.yml populates pkgver
+# and sha256sums from SHA256SUMS.txt when the next Apache-2.0 release is tagged.
 # Before publishing to AUR:
 #   1. Download SHA256SUMS.txt from the GitHub Release v${pkgver}
 #   2. Replace sha256sums below (or run `updpkgsums`)
 #   3. Regenerate `.SRCINFO` via `makepkg --printsrcinfo > .SRCINFO`
 
 pkgname=proxysnare-bin
-pkgver=2.1.0
+pkgver=2.2.1
 pkgrel=1
 pkgdesc="Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (PS_ECDH_V2)"
 arch=('any')
 url="https://github.com/HusX99/proxysnare"
-license=('MIT')
+license=('Apache-2.0')
 depends=('nodejs>=20')
 provides=('proxysnare')
 conflicts=('proxysnare')
@@ -31,14 +33,14 @@ noextract=(
   "LICENSE-${pkgver}"
   "README-${pkgver}.md"
 )
-# Verified against https://github.com/HusX99/proxysnare/releases/download/v2.1.0/SHA256SUMS.txt
+# Verified against https://github.com/HusX99/proxysnare/releases/download/v2.2.1/SHA256SUMS.txt
 sha256sums=(
-  'ea0e6d0bd94d0a5c2eed3f89f3e47e5ea3dea7c95b30c5fe0c01c4e9e62ce5e2'
-  'e34898ae34037cc6641b05ac1979c03cb73cb5872f3a452370f93f400b6d9cda'
-  'df230bba941b7f9f962aa101d30c9864498e7fe0a62c669692be26e43b6bd67d'
-  '1ae43a36d369a40125f0ea69d7cf5098e80d088febd93f944291d6df735af168'
+  'dfe265a66e1265f73a047aa7d11e4f299dd1e82e3a0e7ae05af2936a5b1c438a'
+  'acb27ff651eddab384c9ad97e27851221c793fe4ff5da4d9e1226284155217dd'
+  '22d5c152ac138177298159abd4aef8aa2fae878efe2254dc1692b16f06429ad6'
+  '6bc8decb79195f67615cb092ad59dabbe6597144fa6f01631ab1367a19b6abfa'
   '868b19bb78b96ec4f9eb334659573ed41ae022350b02721c327c959e78c8dab7'
-  '8756ab719ca39c2ca6c6bebfdc2d9a5790667cb79e90b0b7d7e7621f17d918e6'
+  '23bc2c9e96ed27683e2b1107fcde9259a92ae1a0f7be9214a015ee156064d32e'
 )
 
 package() {

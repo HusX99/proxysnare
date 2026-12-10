@@ -62,7 +62,7 @@
             meta = with pkgs.lib; {
               description = pkgJson.description;
               homepage = "https://github.com/HusX99/proxysnare";
-              license = licenses.mit;
+              license = licenses.asl20;
               platforms = platforms.all;
               mainProgram = "proxysnare";
             };

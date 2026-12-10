@@ -15,7 +15,7 @@ priority: optional
 maintainer: "Houssem eddine Benazzi <husx99@users.noreply.github.com>"
 vendor: "HusX99"
 homepage: "https://github.com/HusX99/proxysnare"
-license: "MIT"
+license: "Apache-2.0"
 description: |
   Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense.
   Installs the standalone proxysnare CLI (/usr/bin/proxysnare) and SRI-pinned

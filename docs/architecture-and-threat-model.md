@@ -1,91 +1,181 @@
-# Architecture, Signal Reference & Honest Threat Model
+# Architecture, Scoring & Threat Model
 
-[← Back to README](../README.md) · [Beginner's Guide](./getting-started-beginners.md)
+[Back to README](../README.md) | [Beginner's Guide](./getting-started-beginners.md) | [Packaging Guide](./PACKAGING.md)
 
----
+This guide explains how ProxySnare verifies browser requests, how modes and ban strictness work, and where client-side protection ends.
 
-## 1. ECDSA-Authenticated `PS_ECDH_V2` + `PS_HS_AUTH_V1` Handshake & Boot PoW
+## 1. How the handshake and request signing work
 
-1. **Static SRI Guard (`/__proxysnare/guard.js?v=<hash12>`) & Boot Challenge (`GET /__proxysnare/boot`):**
-   - `guard.js` is served statically with `integrity="sha384-..."` (`Cache-Control: public, max-age=31536000, immutable, no-transform` on `?v=<hash12>`, `public, no-cache, no-transform` + `ETag` on unversioned URLs) and pins the server's deterministic ECDSA P-256 verification public key (`SERVER_ECDSA_PUB`) derived from `PROXYSNARE_SECRET`.
-   - Per-request boot tokens are delivered via `data-ps-boot` on dynamic uncached HTML responses (per-IP rate-limited via `allowHtmlBoot`) or via `GET /__proxysnare/boot` (rate-limited via `allowBoot`), bound to `(ip, sha256(User-Agent))` and sealed with HMAC (`PS_BOOT_V2S`) so multi-worker clusters sharing `PROXYSNARE_SECRET` can verify boot tokens cross-worker.
-2. **Proof-of-Work (`PS_POW_V2`), Full-Closure `guardHash` & Optional Unified VeilBreak Proof (`VB_HS_V3`):**
-   - `guard.js` solves `leading_zero_bits(SHA-256("PS_POW_V2|" + challenge + "|" + powNonce)) >= difficulty` (`10` bits `balanced`, `12` bits `strict`, `14` bits `paranoid`, `0` `monitor`).
-   - It verifies captured native `SubtleCrypto`, `Promise`, iterator, and load-time I/O intrinsics against a fresh cross-realm `about:blank` iframe isolated inside a **closed `ShadowRoot`** (preventing synchronous Chromium/WebKit light-DOM capture-phase `load` listeners from poisoning the probe realm; failing closed client-side and server-side with `TAMPERED_SUBTLE`/`TAMPERED_GUARD` on pre-load hooks while remaining 0-FP on minified Angular `zone.js` `ZoneAwarePromise`/`ZoneAwareError`, post-load RUM/CMP wrappers, and pre-loaded Sentry/Datadog RUM in `balanced` / `requireGuardIntegrity: false`), hashes the entire `__psGuardMain` closure (`guardHash`), runs active CDP detection (`cdpActive`), and in unified mode collects a challenge-bound VeilBreak `VB_HS_V3` proof (`browserProof`) over a private lexical closure (unreachable from `window` / `Symbol.for` / `MutationObserver`). Non-embedded two-script setups should pass a server-stamped `data-vb-bridge` token or prefer the embedded unified bundle (`createUnifiedShield` / `createUnifiedMiddleware`).
-   - Both client and server compute the handshake attestation binding digest `hsBind = SHA-256(guardHash + "|" + (cdpActive ? 1 : 0) + "|" + (browserProof?.d || ""))`.
-3. **ECDSA-Signed Ephemeral P-256 ECDH + HKDF-SHA256 (`POST /__proxysnare/handshake`):**
-   - Server verifies and atomically consumes `bootToken`, checks `guardHash` (timing-safe), enforces `blockCdpActive` and optional `verifyBrowserIntegrity` (VeilBreak `VB_HS_V3`), generates an ephemeral P-256 ECDH keypair, derives the 32-byte HMAC session key via `HKDF-SHA256(ikm=sharedSecret, salt=random16, info="PS_ECDH_V2|" + sessionId + "|" + clientPubB64 + "|" + serverPubB64 + "|" + hsBind)`, and signs `PS_HS_AUTH_V1|sessionId|clientPubB64|serverPubB64|saltB64|bootToken|serverNowMs|canary|hsBind` with ECDSA P-256 (IEEE-P1363 raw 64-byte signature, `serverSigB64`).
-   - Browser verifies `serverSigB64` using captured native `SubtleCrypto.verify` against pinned `SERVER_ECDSA_PUB` BEFORE deriving the non-extractable `HMAC-SHA256` `CryptoKey` — zero plaintext `sessionKeyHex` crosses HTTP, tampering with `serverNowMs` (or `bootToken`/`canary`) invalidates ECDSA signature verification before key derivation, and any in-flight MITM key substitution or `guardHash`/`cdpActive`/`browserProof` (`hsBind`) scrubbing breaks BOTH signature verification and HKDF key agreement.
-4. **Per-Request Signed Proof-of-Freshness + Runtime Provenance (`PS2|`):**
-   - Protected requests carry `X-PS-Ctx: ce=<0|1>;cdp=<0|1>;ug=<0|1>;ga=<ms>[;ik=<0|1>]` authenticated inside `HMAC-SHA256(sessionKey, "PS2|METHOD|pathWithQuery|sha256(body)|seq|ts|nonce|canary|ctx")` (backward-compatible with `PS1|` when `X-PS-Ctx` is omitted unless `requireSignedContext: true` in `paranoid`).
+1. **Tamper-resistant browser script (`/__proxysnare/guard.js`):**
+   - Served with a content hash (`?v=<hash12>`) and SHA-384 Subresource Integrity (`integrity="sha384-..."`) so proxy Match & Replace rules cannot silently edit the script.
+   - Pins a server public key (`SERVER_ECDSA_PUB`) derived from `PROXYSNARE_SECRET`.
+2. **Short-lived boot challenge (`GET /__proxysnare/boot`):**
+   - Issues a single-use boot token bound to the visitor's IP and User-Agent, plus a small Proof-of-Work challenge (`10` bits in `balanced`, `12` in `strict`, `14` in `paranoid`, `0` in `monitor`).
+   - Checks that browser crypto and core APIs were not tampered with before load (using an isolated `about:blank` iframe inside a closed Shadow DOM, while staying safe with Angular `zone.js` and monitoring tools like Sentry and Datadog).
+3. **Key agreement (`POST /__proxysnare/handshake`):**
+   - Browser and server agree on a per-session `HMAC-SHA256` key using a fresh per-session ECDH P-256 key exchange (`PS_ECDH_V2`) signed by the server (`PS_HS_AUTH_V1`).
+   - No raw session key ever crosses the network, and the browser stores the derived key as a WebCrypto key that JavaScript cannot export.
+   - In unified mode (`createUnifiedShield` / `createUnifiedMiddleware`), VeilBreak's browser check (`VB_HS_V3`, or keyed `VB_HS_V4` in stealth mode) is bound directly into this same handshake with no extra round trip.
+4. **Fresh proof on every API request (`PS2|`):**
+   - Each protected `fetch()` or async `XMLHttpRequest` is signed with an `HMAC-SHA256` covering HTTP method, path + query, body hash, incrementing sequence number, timestamp, single-use nonce, rotating canary token (`X-PS-Next-Canary`), and signed runtime context (`X-PS-Ctx`).
+   - Pausing in Intercept past the freshness window, editing a single byte, or replaying a captured request immediately invalidates the proof and triggers `403`.
 
----
+## 2. Mode presets and HTTP status codes
 
-## 2. Complete Signal Weight Table
+| Preset | Score to block | Freshness window | PoW bits | IP bind | DevTools / Console | User gesture required | Best for |
+| :--- | :-: | :-: | :-: | :-: | :--- | :-: | :--- |
+| `off` | Disabled | n/a | 0 | Off | Allowed | Off | Local dev and automated API tests |
+| `monitor` (`observe`) | Logs only (`6`) | 15s | 0 | Off | Allowed | Off | First rollout and log tuning |
+| `balanced` | `>= 6` | 15s | 10 | Off (mobile safe) | Allowed (zero FP); blocks repeaters, `curl`, AI crawlers | Off | Public consumer and mobile apps |
+| `strict` *(default)* | `>= 4` | 8s | 12 | On (auto-retries roam) | Blocks active Chrome DevTools Protocol (CDP) sessions and DevTools Console `fetch()` | Off | Auth, checkout, and SaaS APIs |
+| `paranoid` | `>= 4` | 5s | 14 | On | Blocks active CDP and Console `fetch()`; requires signed `X-PS-Ctx` | On (`GET`/`HEAD` & `gestureExemptPaths` exempt) | High-risk financial or anti-cheat writes |
 
-Every signal below is implemented in `src/detector.js`:
+Operational HTTP status codes returned by ProxySnare:
 
-| Signal Code | Weight | Trigger Condition |
-| :--- | :---: | :--- |
-| `REPEATER_NONCE_REPLAYED` | `+10` | Single-use `X-PS-Nonce` already consumed by an earlier verified request |
-| `REPEATER_BODY_OR_PATH_TAMPERED` | `+10` | `HMAC-SHA256` failed over `(method, path+query, sha256(body), seq, ts, nonce, canary[, ctx])`, delimiter injection (`\|`), duplicate `X-PS-*` headers, or malformed lengths |
-| `CONSOLE_EVAL_DETECTED` | `+10` (`paranoid`) / `+8` (`strict`) / `+2` (`balanced`) | Signed `X-PS-Ctx` (`ce=1`) indicates DevTools Console or CDP `Runtime.evaluate` call stack |
-| `CL_TE_SMUGGLING` | `+10` | Both `Content-Length` and `Transfer-Encoding` headers present (RFC 9112 §6.3) |
-| `DUPLICATE_HOST_HEADER` | `+8` | Multiple `Host:` headers in raw HTTP request |
-| `DUPLICATE_CONTENT_LENGTH` | `+8` | Multiple `Content-Length:` headers in raw HTTP request |
-| `REPEATER_SEQ_REPLAY` | `+8` | `X-PS-Seq` is not a strictly increasing safe positive integer (`> lastSeq`) |
-| `REPEATER_STALE_CANARY` | `+8` | `X-PS-Canary` does not match the session's current single-step rotated honey-canary |
-| `REPEATER_PROOF_MISSING` | `+8` (`strict`/`paranoid`) / `+6` (`balanced`) | Protected route requested without complete `X-PS-*` Proof-of-Freshness headers |
-| `REPEATER_UNKNOWN_OR_EXPIRED_SESSION` | `+8` | `X-PS-Session` does not exist or exceeded `sessionTtlMs` (`30 min` default); sets `X-PS-Rehandshake: 1` |
-| `AI_CRAWLER_OR_SCRAPER_DENIED` | `+6` | Firecrawl, Apify, Browserless, Stagehand, GPTBot, ClaudeBot, or `x-firecrawl-*` / `x-browserless-*` scraper header detected |
-| `CDP_ACTIVE_DETECTED` | `+4` (`strict`) / `+6` (`paranoid` or `balanced` + `blockCdpActive`) / `+1` (telemetry when `blockCdpActive: false && !allowDevTools`) | Signed `X-PS-Ctx` (`cdp=1`) reports active CDP/debugger session (suppressed when `allowDevTools: true` unless `blockCdpActive: true`) |
-| `SYNTHETIC_INTERACTION` | `+6` | Signed `X-PS-Ctx` (`ik=1`, unified VeilBreak mode) reports untrusted synthetic click or repeated teleport click kinematics on a mutating request |
-| `MUTATION_WITHOUT_USER_GESTURE` | `+6` | State-changing `POST`/`PUT`/`PATCH`/`DELETE` in `paranoid` mode lacked a recent trusted pointer/keyboard/accessibility gesture (`!ug || ga > userGestureWindowMs`, respecting `gestureExemptPaths`) |
-| `CONTEXT_HEADER_MISSING` | `+6` | Signed `X-PS-Ctx` header omitted when `requireSignedContext: true` (`paranoid`) |
-| `INTERCEPT_HOLD_OR_STALE_REPLAY` | `+6` | Request arrival timestamp older than `freshnessMs` or further ahead than `min(3s, freshnessMs)` (emits `X-PS-Rehandshake: 1` on valid HMAC clock drift) |
-| `REPEATER_UA_SESSION_MISMATCH` | `+6` | `User-Agent` changed relative to `/handshake` |
-| `REPEATER_IP_SESSION_MISMATCH` | `+6` | Client IP changed relative to `/handshake` (when `bindIp: true`; emits `X-PS-Rehandshake: 1` on valid HMAC so mobile roaming recovers cleanly) |
-| `REPEATER_ORIGIN_MISMATCH` | `+6` | `Origin` changed relative to `/handshake` |
-| `CROSS_SITE_REQUEST_BLOCKED` | `+6` | `Sec-Fetch-Site: cross-site` sent to a protected route |
-| `PROXY_PATH_OVERRIDE_HEADER` | `+6` | `X-Original-URL` or `X-Rewrite-URL` targets a protected path |
-| `NON_BROWSER_REPLAY_CLIENT` | `+6` | Direct CLI/repeater/automation UA (`curl`, `python-requests`, `go-http-client`, `insomnia`, `postman`, `Burp`, `Caido`, `mitmproxy`, `sqlmap`, `ffuf`, `nuclei`, `HeadlessChrome`) on protected route |
-| `PROXY_HEADER_LEAK` | `+5` | Exact proxy artifact header present (`Proxy-Connection`, `X-Burp-Header`, `X-Burp-Collaborator`, `X-Caido-Id`, `X-Caido-Replay`, `X-Mitmproxy`) |
-| `UA_PLATFORM_CONTRADICTION` | `+5` | `User-Agent` OS contradicts `Sec-CH-UA-Platform` |
-| `REPEATER_BURST_REPLAY` | `+5` | Identical unsigned payload replayed `>= 4×` from the same IP in 5 seconds |
-| `FETCH_METADATA_MISSING` | `+4` | Modern Chrome (`>= 80`) or Firefox (`>= 90`) UA missing `Sec-Fetch-Site` and `Sec-Fetch-Mode` on protected routes (or with proxy leak headers) |
-| `REPEATER_CONNECTION_CLOSE` | `+3` | Modern browser UA sent HTTP/1.1 `Connection: close` on protected routes (automatically skipped when `fromTrustedProxy` is true behind Nginx/ALB) |
-| `PROXY_CHUNKED_TINY_BODY` | `+2` | `Transfer-Encoding: chunked` on a tiny `< 512 B` body with a browser UA |
+- `403`: Blocked request, invalid boot token, script mismatch, or failed browser proof.
+- `413`: Request body larger than `maxBodyBytes`.
+- `429`: Per-IP `/boot` or `/handshake` rate limit exceeded.
+- `503`: Session or boot-token store reached capacity (fails closed rather than kicking active sessions).
 
----
+## 3. Ban strictness presets (`--hardness`) and server-side risk scoring
 
-## 3. Path Normalization, Wildcards & Concurrency Design
+Choose how aggressively repeat offenders are banned with CLI `--hardness <level>`, the middleware `hardness` option, `resolveHardnessProfile(level, overrides)`, or `SHIELD_HARDNESS=<level>` (for `proxysnare/polymorphic`):
 
-- **Multi-Candidate Path Expansion (`expandPathCandidates`):** Before checking `protectedPaths`, ProxySnare strips absolute-form URI authorities (`http://host/api/...`, `http://host\api\...`), leniently percent-decodes up to 2 passes (`/%61pi`, invalid `%ff` sequences preserved without throwing), collapses and also tests uncollapsed dot-segments (`/api/%2e%2e/secret`), handles null bytes (`%00`), fragments (`#`), encoded queries (`%3F`), trailing dots/spaces (`/api./`, `/api%20/`), matrix params (`/api;v=1`), and matches string prefixes case-insensitively.
-- **Reverse-Proxy Wildcard Safety (`protectedPaths: ["*"]`):** In `createProxySnareServer`, initial browser HTML navigations (`Accept: text/html`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) are probed against upstream and ONLY passed through if upstream responds with `Content-Type: text/html` — non-HTML API/JSON responses are rejected with `403` before leaking any body bytes.
-- **CORS Preflight Hardening:** Only genuine cross-origin `http:`/`https:` `OPTIONS` preflights (`Origin` host != normalized default-port `Host`, non-CLI UA, `Sec-Fetch-Mode: cors`, empty body, no override headers) bypass proof checks; `createProxySnareServer` also blocks unauthenticated `OPTIONS` responses with `403 CORS_PREFLIGHT_NOT_ENABLED` whenever upstream omits `Access-Control-Allow-Origin`.
-- **Concurrent Requests, Redirects & `abort()` Recovery:** `guard.js` serializes protected `fetch()` and async `XMLHttpRequest` calls per tab so concurrent `Promise.all` calls advance `seq` and `X-PS-Next-Canary` in strict order, safely retries same-origin `GET`/`HEAD` redirects, and clears stale session state if an in-flight XHR is aborted before headers arrive.
+| Hardness | Base PoW | Repeat IP ban schedule | Strikes before ban | `/24` & `/48` subnet ban | Max pause / drift | Hammering extension | Response delay (tarpit) |
+| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: |
+| `relaxed` | 12 b | 30s -> 2m -> 10m | 3 | Off | 4000 ms / 1500 ms | Off | 0 ms |
+| `standard` | 14 b | 2m -> 15m -> 1h -> 6h | 2 | Off | 2000 ms / 650 ms | Off | 0 ms |
+| `strict` | 15 b | 10m -> 1h -> 6h -> 24h | 1 | 4 offenders | 1100 ms / 320 ms | +60s | 0 ms |
+| `hardened` *(recommended)* | 16 b | 15m -> 2h -> 24h -> 7d | 1 | 3 offenders | 850 ms / 220 ms | +120s | 0 ms |
+| `fortress` | 18 b | 1h -> 24h -> 7d -> 30d | 1 | 2 offenders | 550 ms / 140 ms | +300s | 650 ms |
 
----
+CLI override flags: `--hardness`, `--ban-file <path>`, `--ban-schedule 15m,2h,24h,7d`, `--ip-hard-threshold <n>`, `--subnet-threshold <n>`, `--tarpit-ms <ms>`.
 
-## 4. Honest Threat Model & Operational Boundaries
+For server-side risk scoring (where scoring thresholds never ship to the browser) and disk-persisted bans (`0600` atomic JSON file):
 
-| Threat / Scenario | Behavior | Honest Explanation |
-| :--- | :---: | :--- |
-| **`curl` (raw or spoofed Chrome UA) & Postman / `ffuf`** | **Blocked (`403`)** | Blocked on `/api/*`, `/boot`, and `/handshake` by CLI UA denial, Fetch Metadata, `Accept-Language`, and Proof-of-Freshness |
-| **Caido / Burp Repeater exact replay** | **Blocked (`403`)** | Caught by single-use nonce (`+10`), monotonic seq (`+8`), and rotated canary (`+8`) |
-| **Caido / Burp Repeater body/path/query editing** | **Blocked (`403`)** | Caught by canonical `HMAC-SHA256` over `(method, path+query, sha256(body), seq, ts, nonce, canary)` (`+10`) |
-| **Caido / Burp Intercept pause past `freshnessMs`** | **Blocked (`403`)** | Holding past `8s` (`strict`) or `15s` (`balanced`) triggers `INTERCEPT_HOLD_OR_STALE_REPLAY` (`+6`) |
-| **Passive MITM reading `/handshake`** | **Key never exposed** | `PS_ECDH_V2` derives the HMAC key via ephemeral P-256 ECDH + HKDF; passively recording HTTP traffic cannot recover the session key |
-| **DevTools Console `fetch()` / `XHR` (Bypass 1)** | **Blocked in `strict`/`paranoid`** | Caught by signed `X-PS-Ctx` (`ce=1`, `PS2|` HMAC), monotonic clocks, and stack-tamper fail-closed checks; allowed cleanly in `balanced` or `allowDevTools: true` |
-| **Caido Match & Replace on `/__proxysnare/guard.js` (Bypass 2)** | **Blocked (`SRI` / `403`)** | Static `sha384` SRI rejects tampered script bytes; runtime `guardHash` + captured native `SubtleCrypto` check catch non-SRI edits and `SubtleCrypto` hooks |
-| **Active MITM ECDH substitution or `cdpActive`/`browserProof` scrubbing (Bypass 3)** | **Blocked (`PS_HS_AUTH_V1`)** | Deterministic ECDSA P-256 signature over `serverPubB64`, `serverNowMs`, `canary`, and `hsBind` verified against pinned `SERVER_ECDSA_PUB` before HKDF |
-| **Firecrawl / AI crawlers & standalone `PS_ECDH_V2` scripts (Bypass 4)** | **Blocked (`403`)** | AI-crawler UA/header denial plus `createUnifiedShield` requiring challenge-bound VeilBreak `VB_HS_V3` browser physics + Web Worker proof at `/handshake` |
-| **Unique-request flood (DDoS / credential stuffing)** | **Not a rate limiter** | ProxySnare stops *replays* and rate-limits `/boot` & `/handshake` (`429`), not high-volume unique fresh API calls. Pair with an API rate limiter (`429`). |
-| **Full local-OS / attacker-CA simultaneous HTML+JS rewrite or unmodified real browser with human pointer motion** | **Irreducible client-side boundary** | An adversary who owns the OS/CA and simultaneously rewrites HTML (stripping SRI + replacing `SERVER_ECDSA_PUB`) and `guard.js` — or runs an unmodified headed browser with realistic OS input — operates beyond what HTTP/JS defenses can prohibit. Always enforce server-side auth, RBAC, and business rules. |
+```js
+const {
+  createTrialRateLimiter,
+  evaluateBlindTelemetry,
+  resolveHardnessProfile,
+} = require("proxysnare"); // also exported via proxysnare/rate-limit and proxysnare/polymorphic
 
-### Operational Deployment Notes
-- **HTTPS / Localhost Required:** Browser WebCrypto (`crypto.subtle`) only exists in Secure Contexts (`https://` or `http://localhost` / `http://127.0.0.1`).
-- **Multi-Worker / Clustered Nodes:** Always configure a shared `PROXYSNARE_SECRET` (env or `secret` option) so every worker derives identical `SERVER_ECDSA_PUB`, `guardSri`, `guardVersion`, `guardHash`, and cross-worker stateless `PS_BOOT_V2S` boot tokens; pass an async `store` adapter (with `get`, `set`, `setIfNotExists`/`compareAndSet`, `delete`, plus a stalled-operation recovery path via `reset()` or `supportsAbortSignal: true`) for distributed Redis/KV session & single-use nonce tracking across non-sticky workers, or enable sticky sessions behind your load balancer (`503` fail-closed at capacity).
-- **Express / Raw-Node / Fetch Compatibility:** Mounting `createProxySnareMiddleware()` before `express.json()`, `express.urlencoded({ extended: true })`, `express.raw()`, `multer`, or Web Streams (`Readable.toWeb(req)`) automatically restores the readable request stream in both flowing and paused (`read()`/`readable`) modes without setting `req._body = true`; mounting after `express.json()` works cleanly with `express.json({ verify: ps.captureRawBody })`. Express `app.set("trust proxy", ...)` is auto-detected.
-- **Trusted Reverse Proxies (`--trust-proxy`):** Accepts exact IPv4/IPv6 addresses and CIDR ranges (`10.0.0.0/8`, `2001:db8::/48`), walks `X-Forwarded-For` right-to-left, and skips `Connection: close` and `PROXY_CHUNKED_TINY_BODY` penalties for requests forwarded by trusted proxies.
-- **Hiding Scoring Metadata in Production:** Pass `exposeDebugHeaders: false` (or CLI `--no-debug-headers`) to omit `X-ProxySnare-Score`, `X-ProxySnare-Mode`, and detailed 403 reason arrays while still emitting `X-PS-Rehandshake: 1` for automatic browser recovery.
+const profile = resolveHardnessProfile("hardened", { subnetHardThreshold: 2 });
+const limiter = createTrialRateLimiter({
+  ...profile,
+  persistPath: "/var/lib/proxysnare/bans.json",
+});
+```
+
+## 4. Combined ProxySnare + VeilBreak (`proxysnare/unified`)
+
+Use `createUnifiedShield` (reverse proxy, auto-injects one combined script) or `createUnifiedMiddleware` (Express middleware, include `unified.headTags()` in your HTML templates):
+
+```js
+const { createUnifiedShield } = require("proxysnare/unified");
+
+const shield = createUnifiedShield({
+  target: "http://127.0.0.1:3000",
+  mode: "balanced",
+  protectedPaths: ["/api", "/checkout"],
+  secret: process.env.PROXYSNARE_SECRET,
+  exposeDebugHeaders: false,
+});
+
+shield.listen(8080).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+
+Modular subpath imports (with bundled `.d.ts` types): `proxysnare/presets`, `proxysnare/detector`, `proxysnare/middleware`, `proxysnare/browser-guard`, `proxysnare/unified`, `proxysnare/rate-limit`, `proxysnare/polymorphic`, and `proxysnare/nl`.
+
+## 5. Detection signal reference (`src/detector.js`)
+
+| Signal code | Weight | What triggered it |
+| :--- | :-: | :--- |
+| `REPEATER_NONCE_REPLAYED` | +10 | Single-use `X-PS-Nonce` was already used |
+| `REPEATER_BODY_OR_PATH_TAMPERED` | +10 | `HMAC-SHA256` did not match method, path, body, seq, timestamp, nonce, canary, or context |
+| `CL_TE_SMUGGLING` | +10 | Request sent both `Content-Length` and `Transfer-Encoding` |
+| `CONSOLE_EVAL_DETECTED` | +10 (`paranoid`) / +8 (`strict`) / +2 (`balanced`) | Request came from DevTools Console or CDP `Runtime.evaluate` |
+| `DUPLICATE_HOST_HEADER` / `DUPLICATE_CONTENT_LENGTH` | +8 | Duplicate `Host` or `Content-Length` header |
+| `REPEATER_SEQ_REPLAY` | +8 | `X-PS-Seq` did not strictly increase |
+| `REPEATER_STALE_CANARY` | +8 | `X-PS-Canary` did not match the expected rotated canary |
+| `REPEATER_PROOF_MISSING` | +8 (`strict`/`paranoid`) / +6 (`balanced`) | Protected route requested without `X-PS-*` headers |
+| `REPEATER_UNKNOWN_OR_EXPIRED_SESSION` | +8 | Unknown or expired `X-PS-Session` (triggers automatic re-handshake) |
+| `AI_CRAWLER_OR_SCRAPER_DENIED` | +6 | Known AI crawler/scraper UA or header (Firecrawl, Apify, Browserless, GPTBot, ClaudeBot) |
+| `CDP_ACTIVE_DETECTED` | +6 (`paranoid`) / +4 (`strict`) / +1 (`!allowDevTools && !blockCdpActive`) | Active debugger / CDP session detected |
+| `METHOD_OVERRIDE_DENIED` | +6 | Conflicting or multiple HTTP method-override headers (`X-HTTP-Method-Override`, `X-Method-Override`) |
+| `SYNTHETIC_INTERACTION` | +6 | Untrusted or synthetic click reported in unified VeilBreak mode |
+| `MUTATION_WITHOUT_USER_GESTURE` | +6 | Write request in `paranoid` mode lacked a recent trusted click or keypress |
+| `CONTEXT_HEADER_MISSING` | +6 | Signed `X-PS-Ctx` missing when required in `paranoid` mode |
+| `INTERCEPT_HOLD_OR_STALE_REPLAY` | +6 | Request held longer than `freshnessMs` or clock skewed past window |
+| `REPEATER_UA_SESSION_MISMATCH` / `IP` / `ORIGIN` | +6 | Session User-Agent, bound IP, or Origin changed since handshake |
+| `CROSS_SITE_REQUEST_BLOCKED` | +6 | `Sec-Fetch-Site: cross-site` sent to a protected route |
+| `PROXY_PATH_OVERRIDE_HEADER` | +6 | `X-Original-URL` or `X-Rewrite-URL` pointed at a protected route |
+| `NON_BROWSER_REPLAY_CLIENT` | +6 | CLI or proxy User-Agent (`curl`, Postman, Burp, Caido, sqlmap, ffuf, HeadlessChrome) |
+| `PROXY_HEADER_LEAK` | +5 | Proxy artifact header (`Proxy-Connection`, `X-Burp-*`, `X-Caido-*`, `X-Mitmproxy`) |
+| `UA_PLATFORM_CONTRADICTION` | +5 | User-Agent OS disagrees with `Sec-CH-UA-Platform` |
+| `REPEATER_BURST_REPLAY` | +5 | Identical unsigned payload sent 4+ times from one IP in 5 seconds |
+| `FETCH_METADATA_MISSING` | +4 | Modern Chrome/Firefox UA missing `Sec-Fetch-Site` and `Sec-Fetch-Mode` |
+| `REPEATER_CONNECTION_CLOSE` | +3 | Browser UA sent `Connection: close` (skipped behind `--trust-proxy`) |
+| `PROXY_CHUNKED_TINY_BODY` | +2 | Chunked encoding on a tiny `< 512 B` request (skipped behind `--trust-proxy`) |
+
+Path matching normalizes URL tricks before checking `protectedPaths`, including percent-encoding (`/%61pi`), dot segments (`/api/%2e%2e/secret`), null bytes, trailing dots or spaces, and path-override headers.
+
+## 6. Benchmarks (`benchmarks/results.json`)
+
+Measured over local HTTP keep-alive connections (`node benchmarks/run_unbiased_benchmark.js`, Node `v22.23.2`), with 0/2 false positives across all defenses:
+
+### Attack detection matrix
+
+| Defense | CSRF | Exact replay | Body edit | 8.3s hold | Proxy strip | Unique flood (75 reqs) | Blocked |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Unprotected Node.js API | 200 | 200 | 200 | 200 | 200 | 200 | 0/6 |
+| Double-Submit CSRF Guard | 403 | 200 | 200 | 200 | 200 | 200 | 1/6 |
+| Rate Limiter (60/min/IP) | 200 | 200 | 200 | 200 | 200 | 429 | 1/6 |
+| Fetch Metadata + Origin | 403 | 200 | 200 | 200 | 403 | 200 | 2/6 |
+| Stateless HMAC (30s TTL) | 403 | 200 | 403 | 200 | 403 | 200 | 3/6 |
+| HMAC (8s TTL) + Nonce Cache | 403 | 403 | 403 | 403 | 403 | 200 | 5/6 |
+| ProxySnare (`balanced`, 15s) | 403 | 403 | 403 | 200* | 403 | 200 | 4/6 |
+| ProxySnare (`strict`, 8s) | 403 | 403 | 403 | 403 | 403 | 200 | 5/6 |
+
+*`balanced` intentionally allows an 8.3s delay inside its 15s mobile window. Pair with a rate limiter (`429`) to throttle high-volume unique floods.*
+
+### Latency and throughput
+
+| Defense | Median / p95 | Throughput | Client JS | Trade-off |
+| :--- | :-: | :-: | :-: | :--- |
+| Unprotected Node.js API | 0.075 / 0.134 ms | 11,392 req/s | No | Baseline |
+| Double-Submit CSRF Guard | 0.076 / 0.111 ms | 11,817 req/s | No | CSRF only |
+| Rate Limiter (60/min/IP) | 0.076 / 0.103 ms | 12,005 req/s | No | Floods only |
+| Fetch Metadata + Origin | 0.080 / 0.122 ms | 11,654 req/s | No | Misses captured headers |
+| Stateless HMAC (30s TTL) | 0.111 / 0.172 ms | 8,997 req/s | Yes | Allows replay inside TTL |
+| HMAC (8s TTL) + Nonce | 0.116 / 0.142 ms | 8,463 req/s | Yes | Requires shared pre-provisioned key |
+| ProxySnare (`balanced`) | 0.198 / 0.274 ms | 4,924 req/s | Yes | Auto-injected guard + 3.92 ms handshake |
+| ProxySnare (`strict`) | 0.199 / 0.263 ms | 4,950 req/s | Yes | Auto-injected guard + 32.81 ms handshake |
+
+### Live browser vs. proxy verification (`strict` mode)
+
+| Scenario | Status | Result |
+| :--- | :-: | :--- |
+| Unmodified Chrome 158 & Firefox 153 (`fetch`, `Promise.all`, `302`, `XHR` + `abort`) | 200 | Score `0/4`; canary rotates cleanly |
+| `curl` (raw or spoofed Chrome UA) on `/api/*`, `/boot`, `/handshake` | 403 | Blocked (`NON_BROWSER_REPLAY_CLIENT` / `REPEATER_PROOF_MISSING`) |
+| Captured browser request replayed in Caido / Burp Repeater | 403 | Blocked (`REPEATER_NONCE_REPLAYED`, `REPEATER_SEQ_REPLAY`, `REPEATER_STALE_CANARY`) |
+| Captured request with edited JSON body + bumped seq/nonce | 403 | Blocked (`REPEATER_BODY_OR_PATH_TAMPERED`, `REPEATER_STALE_CANARY`) |
+| Path tricks (`/%61pi`, `/api/%2e%2e/secret`, `/api%00`, `X-Original-URL`) | 403 | Blocked by multi-candidate path matching |
+
+## 7. Honest boundaries and deployment notes
+
+### Security limits
+
+- **Not a flood rate limiter:** ProxySnare blocks replays, edits, and `curl`, and rate-limits `/boot` and `/handshake`, not high-volume unique fresh API calls. Pair it with a standard API rate limiter.
+- **Attacker-controlled client devices:** No HTTP or JavaScript shield can stop someone who controls the client OS, installs their own root CA, and rewrites both the HTML page and `guard.js` at once, or drives a real browser with genuine human input. Always enforce server-side authentication, authorization, and business rules.
+
+### Deployment requirements
+
+- **HTTPS required:** WebCrypto requires `https://` in production (`http://localhost` and `http://127.0.0.1` work for local dev).
+- **Multi-worker scaling:** Share one `PROXYSNARE_SECRET` across all workers so every worker derives identical script hashes and public keys. Use sticky sessions on your load balancer or pass an async `store` adapter (such as Redis) for shared session and nonce state.
+- **Express body parsers:** Mount `createProxySnareMiddleware()` either before `express.json()` / `express.urlencoded()` / `express.raw()` / `multer` (ProxySnare restores the request stream cleanly) or after `express.json({ verify: ps.captureRawBody })`.
+- **Serialized requests:** `guard.js` queues protected requests per tab so rotating canary tokens never collide. Keep long-lived streaming endpoints (SSE) outside `protectedPaths`.
+- **Direct middleware note:** Unlike the standalone reverse proxy (`protect` / `createUnifiedShield`), direct Express middleware does not rewrite HTML responses. Add `<script src="/__proxysnare/guard.js"></script>` (or `unified.headTags()`) to your HTML templates.

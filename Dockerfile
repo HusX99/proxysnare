@@ -23,7 +23,7 @@ LABEL org.opencontainers.image.title="ProxySnare" \
       org.opencontainers.image.source="https://github.com/HusX99/proxysnare" \
       org.opencontainers.image.documentation="https://github.com/HusX99/proxysnare/blob/main/docs/PACKAGING.md" \
       org.opencontainers.image.vendor="HusX99" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
