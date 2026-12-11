@@ -1,6 +1,6 @@
 {
   "name": "proxysnare",
-  "version": "2.2.6",
+  "version": "2.2.7",
   "description": "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (ECDSA-authenticated PS_ECDH_V2, SRI + guardHash integrity, PS2 signed context, adjustable security presets, and unified VeilBreak shield)",
   "main": "src/index.js",
   "types": "src/index.d.ts",
@@ -63,7 +63,7 @@
     "url": "https://github.com/HusX99/proxysnare/issues"
   },
   "scripts": {
-    "test": "node --test test/proxysnare.test.js test/fuzz-invariants.test.js",
+    "test": "node --test test/proxysnare.test.js test/fuzz-invariants.test.js test/ci-contracts.test.js",
     "demo": "node bin/proxysnare.js demo",
     "bench": "node benchmarks/run_unbiased_benchmark.js",
     "build:release": "node scripts/build-release.js"

@@ -4,9 +4,9 @@ const crypto = require("node:crypto");
 
 const pkgVersion = (() => {
   try {
-    return require("../package.json").version || "2.2.6";
+    return require("../package.json").version || "2.2.7";
   } catch {
-    return "2.2.6";
+    return "2.2.7";
   }
 })();
 

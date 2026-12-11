@@ -26,9 +26,10 @@ jobs:
         node: ["20", "22"]
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: proxysnare
+          persist-credentials: false
 
       - name: Resolve matching veilbreak ref
         id: vb_ref
@@ -53,49 +54,43 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak for unified shield integration tests
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
+          persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
-      - name: Run Node.js test suite
-        run: npm test
-
-      - name: Verify CLI help, NL dry-run, bundle/snippet, standalone release build & packaging lint
+      - name: Cache npm downloads for pinned TypeScript checks
         if: matrix.node == '22'
-        run: |
-          set -euo pipefail
-          node bin/proxysnare.js --help >/dev/null
-          node bin/proxysnare.js protect --help >/dev/null
-          node bin/proxysnare.js explain "block caido and burp repeater on http://localhost:3000 on port 8080" --json >/dev/null
-          node bin/proxysnare.js bundle --sri >/dev/null
-          node bin/proxysnare.js snippet --unified >/dev/null
-          npm run build:release >/dev/null
-          head -n 1 dist/proxysnare-cli.cjs | grep -qx '#!/usr/bin/env node'
-          unified_bytes="$(wc -c < dist/proxysnare-unified-guard.js)"
-          [ "$unified_bytes" -lt 315000 ]
-          ./dist/proxysnare-cli.cjs --help >/dev/null
-          (cd dist && sha256sum -c SHA256SUMS.txt >/dev/null)
-          bash -n packaging/aur/PKGBUILD
-          node -e 'JSON.parse(require("node:fs").readFileSync("packaging/scoop/proxysnare.json", "utf8"))'
-          PKG_VER="$(node -p 'require("./package.json").version')"
-          NFPM_VER="$(awk -F'"' '/^version:/ {print $2; exit}' packaging/nfpm.yaml)"
-          if [ "$PKG_VER" != "$NFPM_VER" ]; then
-            echo "ERROR: package.json version ($PKG_VER) != packaging/nfpm.yaml version ($NFPM_VER)" >&2
-            exit 1
-          fi
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: proxysnare-npm-tsc-${{ runner.os }}-5.9.3-22.20.8
+          restore-keys: |
+            proxysnare-npm-tsc-${{ runner.os }}-
+
+      - name: Install pinned TypeScript (without @types/node) for single-pass strict test suite
+        if: matrix.node == '22'
+        run: npm install --prefer-offline --no-save --no-package-lock --ignore-scripts typescript@5.9.3
+
+      - name: Run Node.js test suite
+        env:
+          CI_REQUIRE_TSC: ${{ matrix.node == '22' && '1' || '' }}
+        run: npm test
 
       - name: Verify TypeScript declarations (root + subpath exports)
         if: matrix.node == '22'
         run: |
           set -euo pipefail
-          npm install --no-save --no-package-lock --ignore-scripts typescript@5.9.3 @types/node@22.20.8
-          trap 'rm -rf .ci_typecheck.mts node_modules' EXIT
+          TYPES_DIR="$RUNNER_TEMP/ts-types"
+          trap 'rm -rf .ci_typecheck.mts node_modules "$TYPES_DIR"' EXIT
+          mkdir -p "$TYPES_DIR"
+          npm --prefix "$TYPES_DIR" install --prefer-offline --no-save --no-package-lock --ignore-scripts --silent @types/node@22.20.8
           cat <<'EOF' > .ci_typecheck.mts
           import * as root from "proxysnare";
           import type { ProxySnareNaturalLanguagePlan } from "proxysnare/nl";
@@ -199,9 +194,32 @@ jobs:
           void syntaxOk; void cleanRe; void escAttr; void stripped; void injHtml; void escJson;
           void resetFalseStore; void resetOmittedStore; void abortOnlyStore;
           EOF
-          npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --types node .ci_typecheck.mts
-          rm -rf node_modules/@types
-          CI_REQUIRE_TSC=1 node --test --test-name-pattern "61\.|67\." test/proxysnare.test.js
+          npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 \
+            --typeRoots "$TYPES_DIR/node_modules/@types" --types node .ci_typecheck.mts
+
+      - name: Verify CLI help, NL dry-run, bundle/snippet, standalone release build & packaging lint
+        if: matrix.node == '22'
+        run: |
+          set -euo pipefail
+          node bin/proxysnare.js --help >/dev/null
+          node bin/proxysnare.js protect --help >/dev/null
+          node bin/proxysnare.js explain "block caido and burp repeater on http://localhost:3000 on port 8080" --json >/dev/null
+          node bin/proxysnare.js bundle --sri >/dev/null
+          node bin/proxysnare.js snippet --unified >/dev/null
+          npm run build:release >/dev/null
+          head -n 1 dist/proxysnare-cli.cjs | grep -qx '#!/usr/bin/env node'
+          unified_bytes="$(wc -c < dist/proxysnare-unified-guard.js)"
+          [ "$unified_bytes" -lt 315000 ]
+          ./dist/proxysnare-cli.cjs --help >/dev/null
+          (cd dist && sha256sum -c SHA256SUMS.txt >/dev/null)
+          bash -n packaging/aur/PKGBUILD
+          node -e 'JSON.parse(require("node:fs").readFileSync("packaging/scoop/proxysnare.json", "utf8"))'
+          PKG_VER="$(node -p 'require("./package.json").version')"
+          NFPM_VER="$(awk -F'"' '/^version:/ {print $2; exit}' packaging/nfpm.yaml)"
+          if [ "$PKG_VER" != "$NFPM_VER" ]; then
+            echo "ERROR: package.json version ($PKG_VER) != packaging/nfpm.yaml version ($NFPM_VER)" >&2
+            exit 1
+          fi
 
       - name: Verify npm tarball hygiene (strict allowlist)
         if: matrix.node == '22'
@@ -239,9 +257,10 @@ jobs:
       run:
         working-directory: proxysnare
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: proxysnare
+          persist-credentials: false
 
       - name: Resolve matching veilbreak ref
         id: vb_ref
@@ -267,13 +286,14 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak for unified shield tests
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
+          persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -310,9 +330,10 @@ jobs:
       run:
         working-directory: proxysnare
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: proxysnare
+          persist-credentials: false
 
       - name: Resolve matching veilbreak ref
         id: vb_ref
@@ -337,13 +358,14 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak for unified shield tests
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
+          persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 

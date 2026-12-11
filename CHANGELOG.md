@@ -3,6 +3,13 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.2.7] - 2026-12-11
+
+### Changed
+- Eliminated duplicate TypeScript test execution in Linux Node 22 CI by caching `~/.npm`, installing `typescript@5.9.3` alone before the single `CI_REQUIRE_TSC=1 npm test` pass, and isolating `@types/node@22.20.8` under `$RUNNER_TEMP/ts-types` via `--typeRoots` for `.ci_typecheck.mts`.
+- Upgraded all GitHub Actions workflows to Node 24 native pinned releases with explicit `persist-credentials: false` across every checkout, shared the Trivy DB cache (`skip-setup-trivy` + `cache: "false"` on the second OCI arch scan), switched CircleCI Ubuntu 24.04 NodeSource verification to native `.asc` APT keyrings without `gnupg`, and trimmed redundant apt/dnf metadata overhead.
+- Added automated CI/CD, TypeScript isolation, and SemVer lockstep contract regression tests (`test/ci-contracts.test.js`).
+
 ## [2.2.6] - 2026-12-10
 
 ### Changed

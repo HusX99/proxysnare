@@ -36,16 +36,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$INPUT_TAG" ]; then
-            if ! printf '%s\n' "$INPUT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "ERROR: Invalid inputs.tag '$INPUT_TAG' (expected ^v[0-9]+\.[0-9]+\.[0-9]+$)" >&2
               exit 1
             fi
           fi
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           path: proxysnare
+          persist-credentials: false
 
       - name: Resolve matching veilbreak ref
         id: vb_ref
@@ -71,13 +72,14 @@ jobs:
           fi
 
       - name: Checkout sibling veilbreak
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/veilbreak
           ref: ${{ steps.vb_ref.outputs.ref }}
           path: veilbreak
+          persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -209,7 +211,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload release artifacts to workflow run
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: proxysnare-release-assets
           path: |
@@ -235,18 +237,18 @@ jobs:
         include:
           - distro: Debian 13 (.deb)
             image: debian:13-slim
-            install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq --no-install-recommends /pkg/proxysnare_*.deb"
+            install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update -qq -o Acquire::Languages=none && apt-get install -y -qq --no-install-recommends /pkg/proxysnare_*.deb"
           - distro: Fedora 42 (.rpm)
             image: fedora:42
-            install_cmd: "dnf install -y --setopt=install_weak_deps=False /pkg/proxysnare-*.rpm"
+            install_cmd: "dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs -q /pkg/proxysnare-*.rpm"
           - distro: Rocky 9 (.rpm)
             image: rockylinux:9
-            install_cmd: "dnf module enable -y nodejs:22 && dnf install -y --setopt=install_weak_deps=False /pkg/proxysnare-*.rpm"
+            install_cmd: "dnf module enable -y -q nodejs:22 && dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs -q /pkg/proxysnare-*.rpm"
           - distro: Alpine 3.21 (.apk)
             image: alpine:3.21
             install_cmd: "apk add --no-cache --allow-untrusted /pkg/proxysnare_*.apk"
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: proxysnare-release-assets
           path: dist
@@ -276,7 +278,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: proxysnare-release-assets
           path: dist
@@ -341,12 +343,12 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: proxysnare-release-assets
           path: dist
@@ -452,6 +454,7 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           hide-progress: true
+          cache-dir: "${{ runner.temp }}/trivy-cache"
 
       - name: Scan staged linux/arm64 OCI digest with Trivy BEFORE promoting tags (CRITICAL gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -466,6 +469,9 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           hide-progress: true
+          cache-dir: "${{ runner.temp }}/trivy-cache"
+          cache: "false"
+          skip-setup-trivy: "true"
 
       - name: Attest SLSA build provenance for staged OCI index digest BEFORE promoting tags
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -514,20 +520,21 @@ jobs:
 
       - name: Checkout repository
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
 
       - name: Download release artifacts
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: proxysnare-release-assets
           path: dist
 
       - name: Setup Node.js
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -706,20 +713,21 @@ jobs:
 
       - name: Checkout repository
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
 
       - name: Download release artifacts
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: proxysnare-release-assets
           path: dist
 
       - name: Setup Node.js
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -893,12 +901,12 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
