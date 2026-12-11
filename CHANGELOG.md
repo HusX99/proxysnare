@@ -3,6 +3,11 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.2.8] - 2026-12-11
+
+### Added
+- Added standards-compliant `agentskills.io` AI Agent Skill (`skills/proxysnare/SKILL.md`, Apache-2.0 `skills/proxysnare/LICENSE`), concise one-command install section in `README.md` (`npx skills add HusX99/proxysnare` + `skills.sh` registry link), and automated skill & live CLI flag parity contract tests.
+
 ## [2.2.7] - 2026-12-11
 
 ### Changed

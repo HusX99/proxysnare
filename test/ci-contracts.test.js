@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -228,4 +229,51 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   assert.ok(read("bin/proxysnare.js").includes(`"${ver}"`), "bin/proxysnare.js fallback version drift");
   assert.ok(read("src/browser-guard.js").includes(`"${ver}"`), "src/browser-guard.js fallback version drift");
   assert.ok(read("CHANGELOG.md").includes(`## [${ver}] - `), "CHANGELOG.md missing version section");
+});
+
+test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README exposes one-command install", () => {
+  const md = read("skills/proxysnare/SKILL.md").replace(/\r\n/g, "\n");
+  const fm = md.match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(fm, "skills/proxysnare/SKILL.md must have YAML frontmatter");
+  const header = fm[1];
+  assert.match(header, /^name:\s*proxysnare$/m);
+  assert.match(header, /^license:\s*Apache-2\.0$/m);
+  const descMatch = header.match(/^description:\s*>-?\n((?:  .+\n?)+)/m);
+  assert.ok(descMatch, "SKILL.md must declare a non-empty description");
+  const descText = descMatch[1].replace(/^  /gm, "").trim();
+  assert.ok(descText.length >= 40 && descText.length <= 1024, `description length ${descText.length} out of bounds`);
+  const compatMatch = header.match(/^compatibility:\s*(.+)$/m);
+  const compatText = compatMatch ? compatMatch[1].trim() : "";
+  assert.ok(compatText.length > 0 && compatText.length <= 500, "compatibility must be 1..500 chars");
+  assert.ok(md.split("\n").length <= 220, "SKILL.md must stay concise");
+
+  const lic = read("skills/proxysnare/LICENSE");
+  assert.ok(lic.includes("Apache License") && lic.includes("Version 2.0"));
+
+  const pkg = JSON.parse(read("package.json"));
+  assert.ok(
+    !pkg.files.some((f) => String(f).replace(/\/+$/, "") === "skills"),
+    "skills/ must remain excluded from npm tarball files allowlist"
+  );
+
+  const helpOut = execFileSync(process.execPath, [path.join(ROOT, "bin", "proxysnare.js"), "--help"], { encoding: "utf8" });
+  const validFlags = new Set(helpOut.match(/--[a-z][a-z0-9-]*/g) || []);
+  const bashCmds = [...md.matchAll(/```bash\n([\s\S]*?)```/g)]
+    .map((m) => m[1])
+    .join("\n")
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("#"))
+    .join("\n");
+  assert.doesNotMatch(bashCmds, /(?:^|\s)--(?:secret|token|key)(?=$|\s|=)/, "SKILL.md must never pass secrets via CLI argv flags");
+  assert.doesNotMatch(bashCmds, /\bALLOW_PLAYWRIGHT\b/, "SKILL.md must never enable ALLOW_PLAYWRIGHT in commands");
+  for (const flag of new Set(bashCmds.match(/--[a-z][a-z0-9-]*/g) || [])) {
+    if (flag === "--help") continue;
+    assert.ok(validFlags.has(flag), `SKILL.md flag '${flag}' missing from live proxysnare --help`);
+  }
+
+  const readme = read("README.md");
+  assert.match(readme, /^## AI Agent Skill$/m);
+  assert.ok(readme.includes("npx skills add HusX99/proxysnare"));
+  assert.ok(readme.includes("https://skills.sh/husx99/proxysnare/proxysnare"));
+  assert.ok(readme.includes("(skills/proxysnare/SKILL.md)"));
 });
