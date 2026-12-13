@@ -33092,6 +33092,54 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   hookCryptoIg.m.if = [1, 1, 0, 1, 0, 0, 0];
   assert.equal(evaluateBlindTelemetry(hookCryptoIg, ticket, { ua: igIosUa }, profHard).reason, "IFRAME_REALM_HOOK");
 
+  // iOS Safari proper (non-IAB): tamp + net-realm noise tolerated exactly like IAB (iOS-scoped availability),
+  // while a real debugger hit (cp[0]) and core realm hooks stay HARD-BLOCKED with zero anti-tamper loss.
+  const iosSafariTamp = JSON.parse(JSON.stringify(iosRaw));
+  iosSafariTamp.m.cp = [0, 1]; // iOS WebKit console.debug native-string quirk (tamp only, no debugger hit)
+  iosSafariTamp.m.if = [1, 1, 0, 0, 0, 0, 1];
+  const iosSafariTampRes = evaluateBlindTelemetry(iosSafariTamp, ticket, { ua: iosUa }, profHard);
+  assert.equal(iosSafariTampRes.ok, true, `iOS Safari tamp-only telemetry MUST pass: ${iosSafariTampRes.reason}`);
+
+  const iosHit = JSON.parse(JSON.stringify(iosRaw));
+  iosHit.m.cp = [1, 0];
+  const iosHitRes = evaluateBlindTelemetry(iosHit, ticket, { ua: iosUa }, profHard);
+  assert.equal(iosHitRes.ok, false);
+  assert.equal(iosHitRes.hard, true);
+  assert.ok(iosHitRes.reason.startsWith("CDP_ACTIVE"), `iOS debugger HIT must still hard-block: ${iosHitRes.reason}`);
+
+  const iosHook = JSON.parse(JSON.stringify(iosRaw));
+  iosHook.m.if = [1, 1, 0, 1, 0, 0, 0];
+  assert.equal(evaluateBlindTelemetry(iosHook, ticket, { ua: iosUa }, profHard).reason, "IFRAME_REALM_HOOK");
+
+  // Desktop tamp tolerance is NOT widened: non-iOS tamp-only telemetry must still hard-block.
+  const deskTamp = makeCleanRaw();
+  deskTamp.m.cp = [0, 1];
+  const deskTampRes = evaluateBlindTelemetry(deskTamp, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(deskTampRes.ok, false);
+  assert.equal(deskTampRes.hard, true);
+  assert.ok(deskTampRes.reason.startsWith("CDP_ACTIVE"), `Desktop tamp must still hard-block: ${deskTampRes.reason}`);
+
+  // iOS Safari viewport-fit=cover / toolbar position shift (exact box dimensions errDim=0) must NOT false-ban,
+  // while actual DOMRect dimension noise on iOS or any >1px DOMRect error on desktop stays HARD-BLOCKED.
+  const iosSafeAreaDomShift = JSON.parse(JSON.stringify(iosRaw));
+  iosSafeAreaDomShift.m.dm = ["", 59, 0];
+  const iosSafeAreaDomRes = evaluateBlindTelemetry(iosSafeAreaDomShift, ticket, { ua: iosUa }, profHard);
+  assert.equal(iosSafeAreaDomRes.ok, true, `iOS exact-dim position shift MUST pass: ${iosSafeAreaDomRes.reason}`);
+
+  const iosDomNoise = JSON.parse(JSON.stringify(iosRaw));
+  iosDomNoise.m.dm = ["", 4.5, 2.1];
+  const iosDomNoiseRes = evaluateBlindTelemetry(iosDomNoise, ticket, { ua: iosUa }, profHard);
+  assert.equal(iosDomNoiseRes.ok, false);
+  assert.equal(iosDomNoiseRes.hard, true);
+  assert.equal(iosDomNoiseRes.reason, "DOMRECT_POISONED");
+
+  const deskDomShift = makeCleanRaw();
+  deskDomShift.m.dm = ["", 59, 0];
+  const deskDomShiftRes = evaluateBlindTelemetry(deskDomShift, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(deskDomShiftRes.ok, false);
+  assert.equal(deskDomShiftRes.hard, true);
+  assert.equal(deskDomShiftRes.reason, "DOMRECT_POISONED");
+
   // Windows Microsoft Basic Render Driver: allowed for real Windows users in hardened, blocked in fortress
   const winBasicUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
   const winBasic = makeCleanRaw();
@@ -33122,6 +33170,104 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: Number.NaN }).difficulty, 14);
   assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: 4 }).difficulty, 8);
   assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: 30 }).difficulty, 22);
+
+  // Real-world availability vs. security regression checks (from production log audit):
+  // A) WebGL genuinely unavailable (e.g., GPU restart / tab WebGL context cap / WebGL disabled) on desktop
+  //    MUST pass in hardened when >=2 non-WebGL witnesses + SVG + Worker + realm checks pass,
+  //    while fortress still hard-blocks, <2 witnesses soft-fails, and SwiftShader/shader-mismatch stay HARD-BLOCKED!
+  const noGlRaw = makeCleanRaw();
+  noGlRaw.w.wr = ""; noGlRaw.w.wg = 0;
+  noGlRaw.m.gl = ["", -1, "", "", -1, null, null];
+  const noGlOk = evaluateBlindTelemetry(noGlRaw, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(noGlOk.ok, true, `WebGL-unavailable real desktop with >=2 other witnesses MUST pass in hardened: ${noGlOk.reason}`);
+  const noGlFort = evaluateBlindTelemetry(noGlRaw, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
+  assert.equal(noGlFort.ok, false, "fortress MUST still reject WebGL-unavailable");
+  assert.equal(noGlFort.hard, true);
+  const noGlWeak = JSON.parse(JSON.stringify(noGlRaw));
+  noGlWeak.m.ad = ["", 0, 0]; noGlWeak.m.dm = ["", -1, -1]; // only 1 non-GL witness (c2)
+  const noGlWeakRes = evaluateBlindTelemetry(noGlWeak, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(noGlWeakRes.ok, false, "WebGL-unavailable with <2 witnesses MUST reject");
+  assert.equal(noGlWeakRes.hard, false, "WebGL-unavailable rejection must be soft so single GPU hiccup doesn't IP-ban CGNAT");
+
+  // B) Multi-monitor / fractional-DPI / zoomed-out desktop (e.g. 80% zoom: ow=1280, iw=1600) MUST NOT false-ban,
+  //    while impossible inner > 4x outer, zero bounds, or headless zero-chrome MUST remain HARD-BLOCKED!
+  const multiMon = makeCleanRaw();
+  multiMon.m.gm = [2560, 1440, 2560, 1340, 1920, 1080, 1.25, 1, 0, 0];
+  assert.equal(evaluateBlindTelemetry(multiMon, ticket, { ua: CHROME_UA }, profHard).ok, true, "Multi-monitor desktop MUST pass 0-FP");
+  const zoom80 = makeCleanRaw();
+  zoom80.m.gm = [1280, 720, 1600, 790, 1920, 1080, 0.8, 1, 0, 0];
+  assert.equal(evaluateBlindTelemetry(zoom80, ticket, { ua: CHROME_UA }, profHard).ok, true, "80% Chrome desktop zoom (iw > ow) MUST pass 0-FP");
+  const badInner = makeCleanRaw();
+  badInner.m.gm = [1280, 720, 6000, 3200, 1920, 1080, 1, 1, 0, 0];
+  const badInnerRes = evaluateBlindTelemetry(badInner, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(badInnerRes.ok, false);
+  assert.equal(badInnerRes.hard, true);
+  assert.equal(badInnerRes.reason, "VIEWPORT_GEOMETRY_ANOMALY");
+  const headlessZero = makeCleanRaw();
+  headlessZero.m.gm = [1280, 720, 1280, 720, 1920, 1080, 1, 1, 0, 0];
+  const headlessZeroRes = evaluateBlindTelemetry(headlessZero, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(headlessZeroRes.ok, false);
+  assert.equal(headlessZeroRes.hard, true);
+  assert.equal(headlessZeroRes.reason, "VIEWPORT_HEADLESS_ZERO_CHROME");
+
+  // C) Windows ANGLE HLSL first-run shader compile Worker gap (~291ms) MUST pass in hardened,
+  //    mild spike (700ms with clean drift) is soft-blocked, while huge stall (>1100ms) stays HARD-BLOCKED!
+  const winAngle = makeCleanRaw();
+  winAngle.w.wm = 291; winAngle.w.wt = 420; winAngle.m.mt = 410; winAngle.m.dt = 418;
+  assert.equal(evaluateBlindTelemetry(winAngle, ticket, { ua: CHROME_UA }, profHard).ok, true, "291ms ANGLE compile gap MUST pass");
+  const mildGap = makeCleanRaw();
+  mildGap.w.wm = 700; mildGap.w.wt = 740; mildGap.m.mt = 720; mildGap.m.dt = 735;
+  const mildGapRes = evaluateBlindTelemetry(mildGap, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(mildGapRes.ok, false);
+  assert.equal(mildGapRes.hard, false, "Mild CPU gap with clean drift should soft-fail, not instant IP-ban");
+  const hugeGap = makeCleanRaw();
+  hugeGap.w.wm = 1500; hugeGap.w.wt = 900; hugeGap.m.mt = 880; hugeGap.m.dt = 895;
+  const hugeGapRes = evaluateBlindTelemetry(hugeGap, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(hugeGapRes.ok, false);
+  assert.equal(hugeGapRes.hard, true, "Severe Worker gap stall MUST still hard-ban");
+
+  // D) Windows 125% DPI (dm skipped) + mild +/-2 privacy farbling on Canvas2D MUST pass (no WITNESS_INSUFFICIENT),
+  //    while stubbed/missing witnesses remain HARD-BLOCKED and poisoned Canvas (>10) stays HARD-BLOCKED!
+  const braveWin = makeCleanRaw();
+  braveWin.m.c2 = ["", 2, 0];
+  braveWin.m.gl[0] = ""; braveWin.m.gl[1] = 2;
+  braveWin.m.ad = ["", 0, 0];
+  braveWin.m.dm = ["", -1, -1];
+  assert.equal(evaluateBlindTelemetry(braveWin, ticket, { ua: CHROME_UA }, profHard).ok, true, "Privacy-farbled Canvas/WebGL on 125% DPI Windows MUST pass");
+  const allStubbed = makeCleanRaw();
+  allStubbed.m.c2 = ["", -1, 0]; allStubbed.m.gl = ["", -1, "", "", -1, null, null]; allStubbed.m.ad = ["", 0, 0]; allStubbed.m.dm = ["", -1, -1];
+  const allStubbedRes = evaluateBlindTelemetry(allStubbed, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(allStubbedRes.ok, false);
+  assert.equal(allStubbedRes.hard, true);
+  assert.equal(allStubbedRes.reason, "WITNESS_INSUFFICIENT");
+
+  // E) Search index crawler regex matches Googlebot/Bingbot without matching AI scrapers
+  const { SEARCH_INDEX_CRAWLER_RE, isAiCrawlerRequest } = require("../src/index.js");
+  assert.equal(SEARCH_INDEX_CRAWLER_RE.test("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"), true);
+  assert.equal(SEARCH_INDEX_CRAWLER_RE.test("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)"), true);
+  assert.equal(SEARCH_INDEX_CRAWLER_RE.test("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0"), false);
+  assert.equal(isAiCrawlerRequest({ "user-agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0" }), true);
+
+  // F) Security invariants: (1) positive Worker GPU timing contradicts WebGL unavailability -> HARD-BLOCKED;
+  //    (2) a soft worker-gap or extreme-outer viewport finding MUST NEVER mask a later hard failure (WebDriver/CDP/SwiftShader)!
+  const forgedNoGl = JSON.parse(JSON.stringify(noGlRaw));
+  forgedNoGl.w.wg = 30; // Worker saw 30ms GPU run while main thread stripped m.gl!
+  const forgedNoGlRes = evaluateBlindTelemetry(forgedNoGl, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(forgedNoGlRes.ok, false, "Positive Worker GPU timing MUST defeat WebGL-unavailable exemption");
+  assert.equal(forgedNoGlRes.hard, true);
+  const softMaskHardGap = JSON.parse(JSON.stringify(mildGap));
+  softMaskHardGap.m.wd = 1;
+  const softMaskHardGapRes = evaluateBlindTelemetry(softMaskHardGap, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(softMaskHardGapRes.ok, false);
+  assert.equal(softMaskHardGapRes.hard, true, "Mild worker gap MUST NOT mask later WEBDRIVER_ACTIVE hard failure");
+  assert.equal(softMaskHardGapRes.reason, "WEBDRIVER_ACTIVE");
+  const softMaskHardGeom = makeCleanRaw();
+  softMaskHardGeom.m.gm = [7000, 1000, 1440, 812, 1920, 1080, 1, 1, 0, 0]; // soft extremeOuter
+  softMaskHardGeom.m.gl[6] = [0, 0, 0, 255]; // later hard shader mismatch
+  const softMaskHardGeomRes = evaluateBlindTelemetry(softMaskHardGeom, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(softMaskHardGeomRes.ok, false);
+  assert.equal(softMaskHardGeomRes.hard, true, "Soft extremeOuter viewport MUST NOT mask later shader mismatch hard failure");
+  assert.ok(softMaskHardGeomRes.reason.startsWith("WEBGL_SHADER_WITNESS2_MISMATCH"));
 
   // 4) Engine hardness option & CLI help flags check
   const engHard = createProxySnareEngine({ secret: Buffer.alloc(32, 0x42), hardness: "hardened" });

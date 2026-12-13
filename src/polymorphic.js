@@ -16,6 +16,7 @@ const HIGH_END_GPU_RE = /\b(?:RTX|GTX\s*(?:10|16)\d{2}|RX\s*[6789]\d{3}|Radeon\s
 const DESKTOP_HW_GPU_RE = /\b(?:NVIDIA|GeForce|RTX|GTX|Radeon|AMD|Intel|UHD|Iris|Apple\s+M[1-5]|Mesa\s+Intel|Mesa\s+AMD)\b/i;
 const MOBILE_IAB_RE = /(?:FBAN|FBAV|FB_IAB|FBIOS|FB4A|Instagram|LinkedInApp|Twitter|Line\/|MicroMessenger|WeChat|BytedanceWebview|TikTok|Musical_ly|Snapchat|Telegram|WhatsApp|Pinterest|Reddit|GSA\/|CriOS|FxiOS|EdgiOS|DuckDuckGo|SamsungBrowser|\bwv\))/i;
 const SOCIAL_PREVIEW_CRAWLER_RE = /(?:facebookexternalhit|facebot|meta-externalagent|WhatsApp\/|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Snapchat|Pinterestbot|Redditbot|Embedly|SkypeUriPreview|vkShare|Iframely|Applebot)/i;
+const SEARCH_INDEX_CRAWLER_RE = /(?:Googlebot|Google-InspectionTool|Storebot-Google|bingbot|DuckDuckBot|YandexBot|Slurp)/i;
 
 function classifyUaOsFamily(uaStr) {
   const s = String(uaStr || "");
@@ -650,6 +651,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const ua = String(ctx.ua || "");
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
   const isIosWebView = /(?:iPhone|iPad|iPod)/i.test(ua) && !/Version\/[\d.]+.*Safari\//i.test(ua);
+  const isIos = /(?:iPhone|iPad|iPod)/i.test(ua);
   const isMobileIab = isMobile && (MOBILE_IAB_RE.test(ua) || isIosWebView);
   const isFirefox = /Firefox\//.test(ua);
   const isChromium = /(?:Chrome|Chromium|Edg)\//.test(ua) && !isFirefox;
@@ -660,6 +662,12 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   if (!w || typeof w !== "object" || !m || typeof m !== "object") {
     return { ok: false, score: 100, flags: 1, hard: true, reason: "TELEMETRY_MISSING_SECTIONS" };
   }
+
+  // Defer soft findings until all hard checks have run so a soft spike/anomaly can never mask a hard attack.
+  let softFailure = null;
+  const deferSoft = (verdict) => {
+    if (!softFailure) softFailure = verdict;
+  };
 
   // 1) Worker-vs-Main Anti-Debugger Pause Physics (defeats CDP Debugger.setBreakpoint!)
   const strictFields = profile.level === "strict" || profile.level === "hardened" || profile.level === "fortress";
@@ -702,14 +710,24 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
       reason: `CLOCK_SKEW_TAMPER(wt=${Math.round(wTotal)},dt=${Math.round(dTotal)})`,
     };
   }
-  if (Number.isFinite(wMaxGap) && wMaxGap > profile.maxWorkerGapMs + mobilePad) {
-    return {
+  const gapLimit = profile.maxWorkerGapMs + mobilePad;
+  if (Number.isFinite(wMaxGap) && wMaxGap > gapLimit) {
+    // A single mild CPU/shader-compile scheduler spike with clean Worker-vs-Main drift
+    // gets a deferred soft strike so Windows ANGLE laptops don't suffer instant 15m IP bans,
+    // without ever masking hard failures detected later in this evaluation.
+    const mildCpuSpike =
+      profile.level !== "fortress" &&
+      wMaxGap <= gapLimit * 2 &&
+      Math.abs(wTotal - mTotal) <= 120;
+    const gapVerdict = {
       ok: false,
       score: 20,
       flags: 16,
-      hard: true,
+      hard: !mildCpuSpike,
       reason: `WORKER_GAP_STALL(gap=${Math.round(wMaxGap)})`,
     };
+    if (gapVerdict.hard) return gapVerdict;
+    deferSoft(gapVerdict);
   }
 
   // 2) Native Function, ShadowRoot Iframe Realm, WebDriver, Automation Globals, CDP (Main + Worker)
@@ -721,7 +739,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   if (ifr.length < 6) {
     return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
   }
-  const netHookBad = ifr.length >= 7 && ifr[6] !== 0 && !isMobileIab;
+  const netHookBad = ifr.length >= 7 && ifr[6] !== 0 && !isMobileIab && !isIos;
   if (ifr[0] !== 1 || ifr[1] !== 1 || ifr[3] !== 0 || netHookBad) {
     return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
   }
@@ -735,7 +753,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     return { ok: false, score: 12, flags: 256, hard: true, reason: "AUTOMATION_GLOBAL_PRESENT" };
   }
   const cp = Array.isArray(m.cp) ? m.cp : [];
-  if (cp[0] === 1 || (!isMobileIab && cp[1] === 1) || w.cdp === 1) {
+  if (cp[0] === 1 || ((!isMobileIab && !isIos) && cp[1] === 1) || w.cdp === 1) {
     return { ok: false, score: 14, flags: 128, hard: true, reason: `CDP_ACTIVE(m=${cp[0]},t=${cp[1]},w=${w.cdp})` };
   }
   if (!w.ua || w.sd !== 1 || !isWorkerUaCoherent(ua, w.ua, isMobileIab)) {
@@ -755,8 +773,22 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     const [ow, oh, iw, ih, sw, sh, , , mtp, fs] = gm.map(Number);
     const mobileGeom = isMobile || mtp > 1;
     if (!mobileGeom && !fs && sw >= 600 && sh >= 400) {
-      if (!isFirefox && (ow > sw + 16 || oh > sh + 16 || (sw === iw && sh === ih && oh > ih))) {
-        return { ok: false, score: 10, flags: 4096, hard: true, reason: "VIEWPORT_GEOMETRY_ANOMALY" };
+      // Multi-monitor, fractional-DPI (125%/150%), and zoomed-out desktop pages (Chrome min 25% zoom
+      // scales CSS innerWidth/Height up to 4x outerWidth/Height) are legitimate. Only flag physically
+      // impossible viewport bounds that cannot occur under any real zoom or monitor layout.
+      const nonPositive = ow <= 0 || oh <= 0 || iw <= 0 || ih <= 0;
+      const impossibleInner = iw > ow * 4 + 64 || ih > oh * 4 + 64;
+      const extremeOuter = ow > sw * 3 + 128 || oh > sh * 3 + 128;
+      if (!isFirefox && (nonPositive || impossibleInner || extremeOuter || (sw === iw && sh === ih && oh > ih))) {
+        const geomVerdict = {
+          ok: false,
+          score: 10,
+          flags: 4096,
+          hard: nonPositive || impossibleInner,
+          reason: "VIEWPORT_GEOMETRY_ANOMALY",
+        };
+        if (geomVerdict.hard) return geomVerdict;
+        deferSoft(geomVerdict);
       }
       if (ow > 0 && ow === iw && oh === ih) {
         return { ok: false, score: 10, flags: 4096, hard: true, reason: "VIEWPORT_HEADLESS_ZERO_CHROME" };
@@ -770,23 +802,31 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     return { ok: false, score: 12, flags: 32, hard: true, reason: `SVG_WITNESS_MISMATCH(got=${m.sv},exp=${ticket.expectedSvgLen})` };
   }
 
-  // 5) Hardware Witnesses (Canvas2D, WebGL Clear, Audio, DOMRect — iOS Private Browsing tolerant on server!)
+  // 5) Hardware Witnesses (Canvas2D, WebGL Clear, Audio, DOMRect — iOS Private Browsing & privacy-farbling tolerant)
   let wOk = 0;
+  let nonGlOk = 0;
   const c2 = Array.isArray(m.c2) ? m.c2 : [];
   if (c2.length >= 3) {
     const [ch, md, ba] = c2;
+    const mdNum = Number(md);
     if (typeof ch === "string" && ch) {
       if (!safeEqualHexStr(ch, expectedC2d(ticket.challenge))) {
         return { ok: false, score: 12, flags: 1, hard: true, reason: "WITNESS_C2D_MISMATCH" };
       }
       wOk++;
-    } else if (Number(md) > 10 || Number(ba) !== 0) {
+      nonGlOk++;
+    } else if (mdNum > 10 || Number(ba) !== 0) {
       return { ok: false, score: 8, flags: 1, hard: true, reason: "CANVAS2D_POISONED" };
+    } else if (Number.isFinite(mdNum) && mdNum > 0 && mdNum <= 4 && Number(ba) === 0) {
+      // Mild +/-1..4 LSB privacy farbling (Brave Shields / Safari Private) around exact challenge RGB
+      wOk++;
+      nonGlOk++;
     }
   }
 
   const gl = Array.isArray(m.gl) ? m.gl : [];
   const glClearH = gl[0];
+  const glMd = Number(gl[1]);
   const wrStr = String(gl[2] || "");
   const glMs = typeof gl[4] === "number" ? gl[4] : Number.NaN;
   const glPx = gl[5];
@@ -795,6 +835,8 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     if (!safeEqualHexStr(glClearH, expectedGl(ticket.challenge))) {
       return { ok: false, score: 12, flags: 2, hard: true, reason: "WITNESS_GL_MISMATCH" };
     }
+    wOk++;
+  } else if (Number.isFinite(glMd) && glMd > 0 && glMd <= 4 && Array.isArray(glPx)) {
     wOk++;
   }
 
@@ -806,6 +848,7 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
         return { ok: false, score: 12, flags: 4, hard: true, reason: "WITNESS_AUD_MISMATCH" };
       }
       wOk++;
+      nonGlOk++;
     } else if (Number(nz) > 0 && Number(ma) > 1e-2) {
       return { ok: false, score: 8, flags: 4, hard: true, reason: "AUDIO_POISONED" };
     }
@@ -813,19 +856,34 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
 
   const dm = Array.isArray(m.dm) ? m.dm : [];
   if (dm.length >= 2) {
-    const [dh, errD] = dm;
+    const [dh, errD, errDim] = dm;
     if (typeof dh === "string" && dh) {
       if (!safeEqualHexStr(dh, expectedDom(ticket.challenge))) {
         return { ok: false, score: 12, flags: 8, hard: true, reason: "WITNESS_DOM_MISMATCH" };
       }
       wOk++;
+      nonGlOk++;
     } else if (Number(errD) > 1.0) {
-      return { ok: false, score: 8, flags: 8, hard: true, reason: "DOMRECT_POISONED" };
+      // On iOS Safari / WebKit with viewport-fit=cover, position:fixed top/left can shift by
+      // safe-area/toolbar insets during initial layout while width/height stay exact (errDim <= 0.01).
+      // Real DOMRect noise poisoners perturb box dimensions too, so only tolerate exact-dimension
+      // position shifts on iOS (or legacy 2-element payloads when another hardware witness passed).
+      const hasExactDim = dm.length >= 3 && Number.isFinite(Number(errDim)) && Number(errDim) <= 0.01;
+      const iosSafePosShift = isIos && (hasExactDim || (dm.length === 2 && wOk >= 1));
+      if (!iosSafePosShift) {
+        return { ok: false, score: 8, flags: 8, hard: true, reason: "DOMRECT_POISONED" };
+      }
     }
   }
 
   if (wOk < 1) {
-    return { ok: false, score: 12, flags: 15, hard: true, reason: "WITNESS_INSUFFICIENT" };
+    const anyWitnessRan =
+      (c2.length >= 2 && Number(c2[1]) >= 0) ||
+      (gl.length >= 2 && Number(gl[1]) >= 0) ||
+      (ad.length >= 2 && Number(ad[1]) > 0);
+    const witVerdict = { ok: false, score: 12, flags: 15, hard: !anyWitnessRan, reason: "WITNESS_INSUFFICIENT" };
+    if (witVerdict.hard) return witVerdict;
+    deferSoft(witVerdict);
   }
 
   // OS Core Fonts (Win / MacIntel non-touch)
@@ -865,33 +923,50 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const wp = Number(w.wp) || 0;
   const wl = Number(w.wl) || 0;
   const cpuRatio = wp > 0 && wl > 0 ? wl / wp : 1;
-  const gpuCheck = verifyWebglGpuCoherence({
-    wr: wrStr,
-    workerWr: String(w.wr || ""),
-    glMs,
-    workerGpuMs: typeof w.wg === "number" ? w.wg : Number.NaN,
-    cpuRatio,
-    glPx,
-    glPx2,
-    expectedPx: ticket.expectedGlPx,
-    expectedPx2: ticket.expectedGlPx2,
-    blockSoftwareWebgl: profile.blockSoftwareWebgl,
-    strictWindowsBasicDriver: profile.level === "fortress",
-    requireShaderWitness: true,
-    requireGpuTiming: profile.requireGpuTiming,
-    gpuTimingMaxMs: profile.gpuTimingMaxMs,
-    gpuCpuContentionRatio: profile.gpuCpuContentionRatio,
-    maxTimingSkewMs: profile.maxWorkerDriftMs,
-    isMobile,
-  });
-  if (!gpuCheck.ok) {
-    return {
-      ok: false,
-      score: 14,
-      flags: 32768,
-      hard: true,
-      reason: `${gpuCheck.reason}(wr=${wrStr.slice(0, 28)},wwr=${String(w.wr || "").slice(0, 20)},ms=${glMs},wms=${w.wg},rat=${cpuRatio.toFixed(2)})`,
-    };
+  const workerGpuMs = typeof w.wg === "number" ? w.wg : Number.NaN;
+  // Genuine WebGL context unavailability (GPU process restart, tab context cap, or WebGL disabled by user)
+  // requires zero main-thread AND zero Worker WebGL/GPU evidence (positive w.wg contradicts unavailability):
+  // allow only if >=2 independent non-WebGL hardware witnesses plus SVG Bezier, Worker, & realm checks passed.
+  const webglUnavailable =
+    !glClearH &&
+    (!Number.isFinite(glMd) || glMd < 0) &&
+    !wrStr &&
+    !String(w.wr || "") &&
+    (!Number.isFinite(glMs) || glMs < 0) &&
+    (!Number.isFinite(workerGpuMs) || workerGpuMs <= 0) &&
+    glPx === null &&
+    glPx2 === null;
+  if (!(webglUnavailable && profile.level !== "fortress" && nonGlOk >= 2)) {
+    const gpuCheck = verifyWebglGpuCoherence({
+      wr: wrStr,
+      workerWr: String(w.wr || ""),
+      glMs,
+      workerGpuMs,
+      cpuRatio,
+      glPx,
+      glPx2,
+      expectedPx: ticket.expectedGlPx,
+      expectedPx2: ticket.expectedGlPx2,
+      blockSoftwareWebgl: profile.blockSoftwareWebgl,
+      strictWindowsBasicDriver: profile.level === "fortress",
+      requireShaderWitness: true,
+      requireGpuTiming: profile.requireGpuTiming,
+      gpuTimingMaxMs: profile.gpuTimingMaxMs,
+      gpuCpuContentionRatio: profile.gpuCpuContentionRatio,
+      maxTimingSkewMs: profile.maxWorkerDriftMs,
+      isMobile,
+    });
+    if (!gpuCheck.ok) {
+      const gpuVerdict = {
+        ok: false,
+        score: 14,
+        flags: 32768,
+        hard: profile.level === "fortress" || !webglUnavailable,
+        reason: `${gpuCheck.reason}(wr=${wrStr.slice(0, 28)},wwr=${String(w.wr || "").slice(0, 20)},ms=${glMs},wms=${w.wg},rat=${cpuRatio.toFixed(2)})`,
+      };
+      if (gpuVerdict.hard) return gpuVerdict;
+      deferSoft(gpuVerdict);
+    }
   }
 
   // 8) Organic Human Kinematics (soft strike on short linear mouse flicks so real vsync monitors never IP-ban!)
@@ -901,16 +976,19 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
       isChromiumDesktop: isChromium && !isMobile,
     });
     if (!kinCheck.ok) {
-      return {
+      const kinVerdict = {
         ok: false,
         score: 8,
         flags: 65536,
         hard: Boolean(kinCheck.hard),
         reason: kinCheck.reason,
       };
+      if (kinVerdict.hard) return kinVerdict;
+      deferSoft(kinVerdict);
     }
   }
 
+  if (softFailure) return softFailure;
   return { ok: true, score: 0, flags: 0, hard: false, reason: "OK" };
 }
 
@@ -920,6 +998,7 @@ module.exports = {
   WINDOWS_BASIC_SW_RE,
   MOBILE_IAB_RE,
   SOCIAL_PREVIEW_CRAWLER_RE,
+  SEARCH_INDEX_CRAWLER_RE,
   isWorkerUaCoherent,
   HARDNESS_PROFILES,
   VALID_HARDNESS_LEVELS,

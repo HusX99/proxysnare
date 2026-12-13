@@ -12,6 +12,7 @@ export const HEADLESS_SW_WEBGL_RE: RegExp;
 export const WINDOWS_BASIC_SW_RE: RegExp;
 export const MOBILE_IAB_RE: RegExp;
 export const SOCIAL_PREVIEW_CRAWLER_RE: RegExp;
+export const SEARCH_INDEX_CRAWLER_RE: RegExp;
 export function isWorkerUaCoherent(httpUa: string, workerUa: string, isMobileIab?: boolean): boolean;
 
 export interface PolymorphicTicketOptions {

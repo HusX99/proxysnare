@@ -3,6 +3,20 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.3.0] - 2026-12-13
+
+### Added
+- Exported `SEARCH_INDEX_CRAWLER_RE` (`src/polymorphic.js`, `src/index.js`, and TypeScript declarations) so operators can serve scriptless public SEO/Open Graph metadata to major search indexers (`Googlebot`, `bingbot`, `DuckDuckBot`, etc.) while keeping AI crawlers (`isAiCrawlerRequest`) strictly blocked.
+
+### Fixed
+- Balanced blind-telemetry availability and anti-bot enforcement in `evaluateBlindTelemetry` and `HARDNESS_PROFILES`:
+  - **WebGL unavailability fallback:** When a real browser's WebGL context is genuinely unavailable (`gl === null` from GPU restarts, tab context caps, or WebGL disabled), non-`fortress` profiles now allow passage when at least two independent non-WebGL hardware witnesses (`Canvas2D`, `OfflineAudio`, `DOMRect`) plus SVG Bezier, Worker, ShadowRoot, and anti-automation checks succeed, and soft-fail otherwise. Software renderers (`SwiftShader`/`llvmpipe`), shader pixel mismatches, and GPU timing tampering remain hard-blocked.
+  - **Multi-monitor, page-zoom & fractional-DPI geometry:** Narrowed `VIEWPORT_GEOMETRY_ANOMALY` to physically impossible viewport bounds (non-positive dimensions, `inner > 4x outer + 64` beyond browser minimum zoom, or `outer > 3x screen`) so multi-monitor, zoomed-out desktop (e.g. 80%/50%), and 125%/150% Wayland/Windows desktops no longer false-ban, while keeping `VIEWPORT_HEADLESS_ZERO_CHROME` hard-blocked.
+  - **Windows ANGLE shader-compile headroom:** Tuned `strict` and `hardened` `maxWorkerGapMs` (`600ms` / `550ms`) and `maxAuditBurstMs` (`1400ms` / `1100ms`) while preserving tight `maxWorkerDriftMs` (`320ms` / `220ms`), and downgraded mild clean-drift CPU spikes (`<= 2x` limit, drift `<= 120ms`) to soft strikes.
+  - **Privacy-farbled hardware witnesses:** Accepted mild `+/-1..4` LSB privacy farbling around the exact per-challenge RGB (`alpha = 255`) for `Canvas2D`/`WebGL` so 125%-DPI Windows and privacy-hardened browsers avoid `WITNESS_INSUFFICIENT`, while keeping poisoned (`> 10`) and stubbed witnesses hard-blocked.
+  - **iOS Safari compatibility:** Extended mobile in-app-browser telemetry tolerance to plain iOS Safari (`tamp`-only console-probe quirks, network-realm hook noise, and `viewport-fit=cover` exact-dimension `position:fixed` DOMRect shifts with `dm[2] <= 0.01`), while keeping debugger hits (`cp[0]`), worker CDP probes, WebDriver, core SubtleCrypto/WASM realm hooks, DOMRect dimension poisoning, and non-iOS checks strictly hard-blocked.
+- Added comprehensive blind-telemetry availability and security regression tests in `test/proxysnare.test.js`.
+
 ## [2.2.8] - 2026-12-11
 
 ### Added
