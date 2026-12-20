@@ -692,14 +692,27 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
       reason: `DEBUGGER_BURST_TOO_SLOW(wt=${Math.round(wTotal)},max=${profile.maxAuditBurstMs + mobilePad})`,
     };
   }
-  if (Math.abs(wTotal - mTotal) > profile.maxWorkerDriftMs + (isMobile ? 450 : 0)) {
-    return {
+  const driftLimit = profile.maxWorkerDriftMs + (isMobile ? 450 : 0);
+  const drift = Math.abs(wTotal - mTotal);
+  if (drift > driftLimit) {
+    // A single mild Worker<->Main IPC/scheduling hiccup while the overall burst is fast and
+    // main-thread Date.now() agrees with performance.now() gets a deferred soft strike instead of
+    // an instant lockout (parity with WORKER_GAP_STALL below), without ever masking hard attacks.
+    const clocksAgree = !Number.isFinite(dTotal) || Math.abs(dTotal - mTotal) <= 120;
+    const mildIpcJitter =
+      profile.level !== "fortress" &&
+      wTotal <= profile.maxAuditBurstMs + mobilePad &&
+      drift <= driftLimit * 2 &&
+      clocksAgree;
+    const driftVerdict = {
       ok: false,
       score: 20,
       flags: 4,
-      hard: true,
+      hard: !mildIpcJitter,
       reason: `DEBUGGER_WORKER_DRIFT(wt=${Math.round(wTotal)},mt=${Math.round(mTotal)})`,
     };
+    if (driftVerdict.hard) return driftVerdict;
+    deferSoft(driftVerdict);
   }
   if (Number.isFinite(dTotal) && Math.abs(wTotal - dTotal) > Math.max(300, profile.maxWorkerDriftMs * 2) + mobilePad) {
     return {
@@ -953,7 +966,12 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
       requireGpuTiming: profile.requireGpuTiming,
       gpuTimingMaxMs: profile.gpuTimingMaxMs,
       gpuCpuContentionRatio: profile.gpuCpuContentionRatio,
-      maxTimingSkewMs: profile.maxWorkerDriftMs,
+      maxTimingSkewMs:
+        profile.level === "fortress"
+          ? Math.min(profile.maxWorkerDriftMs, 140)
+          : profile.level === "strict" || profile.level === "hardened"
+            ? Math.min(profile.maxWorkerDriftMs, 250)
+            : profile.maxWorkerDriftMs,
       isMobile,
     });
     if (!gpuCheck.ok) {

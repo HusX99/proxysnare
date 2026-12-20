@@ -3,6 +3,11 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.3.3] - 2026-12-20
+
+### Fixed
+- **Zero-FP `DEBUGGER_WORKER_DRIFT` Calibration & Soft-Strike Retry (`src/polymorphic.js`, `src/rate-limit.js`):** Tuned desktop `strict` and `hardened` `maxWorkerDriftMs` from `320ms` / `220ms` to `500ms` (aligned with `maxWorkerGapMs` while preserving tight `<= 250ms` inner WebGL `maxTimingSkewMs` and `140ms` `fortress` bounds), downgraded a single mild Worker-vs-Main IPC/scheduling hiccup (`<= 2x` limit within `maxAuditBurstMs`, with main-thread `Date.now()` agreeing with `performance.now()`) to a deferred soft strike, and raised `hardened.uaLockoutThreshold` from `1` to `2` so a single soft strike allows one silent retry instead of an instant 15-minute UA lockout while every hard attack (`hard: true`, weight `2`, `ipHardThreshold: 1`) still bans immediately on the first hit.
+
 ## [2.3.2] - 2026-12-20
 
 ### Changed

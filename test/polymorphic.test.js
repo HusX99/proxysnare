@@ -228,14 +228,74 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(rPause.hard, true);
   assert.ok(rPause.reason.startsWith("DEBUGGER_BURST_TOO_SLOW"));
 
-  // Attack B: Main-thread fakes mt=40 after pausing at breakpoint while Worker saw wt=520
+  // Attack B: Main-thread spoofs performance.now() (mt=40 while Date.now()=720 and Worker wt=720) -> hard fail
   const atkDrift = makeCleanRaw();
-  atkDrift.w.wt = 520;
+  atkDrift.w.wt = 720;
   atkDrift.m.mt = 40;
+  atkDrift.m.dt = 720;
   const rDrift = evaluateBlindTelemetry(atkDrift, ticket, { ua: CHROME_UA }, profHard);
   assert.equal(rDrift.ok, false);
   assert.equal(rDrift.hard, true);
   assert.ok(rDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
+
+  // Attack B2: Extreme drift (> 2x driftLimit) even if both main clocks spoofed -> hard fail
+  const atkHugeDrift = makeCleanRaw();
+  atkHugeDrift.w.wt = 1080;
+  atkHugeDrift.m.mt = 40;
+  atkHugeDrift.m.dt = 40;
+  const rHugeDrift = evaluateBlindTelemetry(atkHugeDrift, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rHugeDrift.ok, false);
+  assert.equal(rHugeDrift.hard, true);
+  assert.ok(rHugeDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
+
+  // Real-human desktop IPC jitter (<= 500ms) MUST pass 0-FP on hardened
+  const humanJitterOk = makeCleanRaw();
+  humanJitterOk.w.wt = 484;
+  humanJitterOk.m.mt = 88;
+  humanJitterOk.m.dt = 88;
+  assert.equal(
+    evaluateBlindTelemetry(humanJitterOk, ticket, { ua: CHROME_UA }, profHard).ok,
+    true,
+    "Normal desktop IPC jitter (<=500ms) MUST pass 0-FP on hardened",
+  );
+
+  // Mild transient IPC drift (> 500ms, <= 2x limit) with coherent main clocks -> deferred soft retry (no instant lockout)
+  const mildDrift = makeCleanRaw();
+  mildDrift.w.wt = 638;
+  mildDrift.m.mt = 117;
+  mildDrift.m.dt = 117;
+  const rMildDrift = evaluateBlindTelemetry(mildDrift, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rMildDrift.ok, false);
+  assert.equal(rMildDrift.hard, false, "Mild coherent IPC jitter MUST soft-fail on hardened");
+  assert.ok(rMildDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
+
+  // End-to-end check with hardened trial rate limiter: 1 soft drift allows a clean retry, 2nd soft strike locks out UA
+  const rlSoft = createTrialRateLimiter({ hardness: "hardened" });
+  const nowSoft = Date.now();
+  const s1 = rlSoft.recordFailure({ ip: "198.51.100.77", userAgent: CHROME_UA, hard: rMildDrift.hard, reason: rMildDrift.reason, now: nowSoft });
+  assert.equal(s1.blocked, false, "Single mild drift soft strike MUST NOT trigger instant 15m UA lockout in hardened");
+  assert.equal(rlSoft.check({ ip: "198.51.100.77", userAgent: CHROME_UA, now: nowSoft + 1_000 }).allowed, true);
+  const s2 = rlSoft.recordFailure({ ip: "198.51.100.77", userAgent: CHROME_UA, hard: rMildDrift.hard, reason: rMildDrift.reason, now: nowSoft + 2_000 });
+  assert.equal(s2.blocked, true, "Repeated soft drift strike MUST lock out UA in hardened");
+  assert.equal(s2.scope, "ua");
+
+  // Mild drift MUST NEVER mask a hard bot signal evaluated later
+  const mildDriftPlusWd = JSON.parse(JSON.stringify(mildDrift));
+  mildDriftPlusWd.m.wd = 1;
+  const rMildWd = evaluateBlindTelemetry(mildDriftPlusWd, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rMildWd.ok, false);
+  assert.equal(rMildWd.hard, true);
+  assert.equal(rMildWd.reason, "WEBDRIVER_ACTIVE");
+
+  // Fortress profile STILL hard-blocks mild drift even when wt <= fortress maxAuditBurstMs (550ms)
+  const fortDrift = makeCleanRaw();
+  fortDrift.w.wt = 340;
+  fortDrift.m.mt = 100;
+  fortDrift.m.dt = 100;
+  const rFortDrift = evaluateBlindTelemetry(fortDrift, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
+  assert.equal(rFortDrift.ok, false);
+  assert.equal(rFortDrift.hard, true);
+  assert.ok(rFortDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
 
   // Attack C: SwiftShader disguised by rewriting main-thread wr while Worker OffscreenCanvas reports SwiftShader
   const atkSwWorker = makeCleanRaw();
