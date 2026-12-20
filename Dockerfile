@@ -14,7 +14,7 @@ RUN node scripts/build-release.js --standalone-only \
 
 FROM node:22-alpine
 
-ARG VERSION=2.3.1
+ARG VERSION=2.3.2
 ARG REVISION=unknown
 
 LABEL org.opencontainers.image.title="ProxySnare" \

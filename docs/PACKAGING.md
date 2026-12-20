@@ -2,71 +2,59 @@
 
 [Back to README](../README.md) | [Beginner's Guide](./getting-started-beginners.md) | [Architecture & Threat Model](./architecture-and-threat-model.md)
 
-ProxySnare ships as a zero-dependency Node.js 20+ CLI, SDK, standalone browser guard (`proxysnare-guard.js`), unified ProxySnare + VeilBreak guard (`proxysnare-unified-guard.js`, under 315 KB), and native Linux packages (`.deb`, `.rpm`, `.apk`).
+ProxySnare ships as a zero-dependency Node.js 20+ CLI, SDK, standalone browser guard (`proxysnare-guard.js`), and unified ProxySnare + VeilBreak guard (`proxysnare-unified-guard.js`, under 315 KB).
 
-All release files are published on [GitHub Releases](https://github.com/HusX99/proxysnare/releases) with `SHA256SUMS.txt` and browser Subresource Integrity hashes (`SRI.txt`).
+All release artifacts are published on [GitHub Releases](https://github.com/HusX99/proxysnare/releases) with `SHA256SUMS.txt`, keyless Cosign signatures (`SHA256SUMS.txt.sigstore.json`), SLSA build provenance attestations, a CycloneDX SBOM (`proxysnare-sbom.cdx.json`), and browser Subresource Integrity hashes (`SRI.txt`).
 
-## 1. Installing ProxySnare
+## Installing ProxySnare
 
-### Debian 13 (Trixie) & Ubuntu 24.04 (Noble) (`.deb`)
+### npm / npx (OIDC Provenance)
 
-- **Debian 13** includes Node.js 20+ in `main`:
-  ```bash
-  curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.3.1/proxysnare_2.3.1-1_all.deb
-  sudo apt-get update
-  sudo apt-get install -y ./proxysnare_2.3.1-1_all.deb
-  proxysnare --help
-  ```
-- **Ubuntu 24.04** ships Node.js 18 by default, so add NodeSource Node 22 first:
-  ```bash
-  sudo apt-get update && sudo apt-get install -y ca-certificates curl gnupg
-  sudo install -d -m 0755 /etc/apt/keyrings
-  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-    | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-  echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
-    | sudo tee /etc/apt/sources.list.d/nodesource.list >/dev/null
-  sudo apt-get update
-  sudo apt-get install -y ./proxysnare_2.3.1-1_all.deb
-  ```
-
-### Fedora 42 & Rocky Linux 9 / RHEL 9 (`.rpm`)
-
-- **Fedora 42** (Node.js 22 included):
-  ```bash
-  curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.3.1/proxysnare-2.3.1-1.noarch.rpm
-  sudo dnf install -y ./proxysnare-2.3.1-1.noarch.rpm
-  proxysnare --help
-  ```
-- **Rocky Linux 9 / AlmaLinux 9 / RHEL 9** (enable `nodejs:22` first):
-  ```bash
-  sudo dnf module enable -y nodejs:22
-  sudo dnf install -y ./proxysnare-2.3.1-1.noarch.rpm
-  proxysnare --help
-  ```
-
-### Alpine Linux 3.21 (`.apk`)
+Published via GitHub Actions OIDC Trusted Publishing (`npm publish --provenance`) with a strict package file allowlist:
 
 ```bash
-curl -fsSLO https://github.com/HusX99/proxysnare/releases/download/v2.3.1/proxysnare_2.3.1-r1_noarch.apk
-sudo apk add --allow-untrusted ./proxysnare_2.3.1-r1_noarch.apk
-proxysnare --help
+# Global CLI install
+npm install -g proxysnare
+
+# Run directly without installing globally
+npx proxysnare --help
+
+# Add to a Node.js project as middleware / SDK
+npm install proxysnare
 ```
 
-### Arch Linux (AUR)
+### Multi-Arch OCI Container (GHCR)
 
-An AUR recipe lives in `packaging/aur/PKGBUILD` (build locally with `makepkg -si` after pinning `sha256sums` from `SHA256SUMS.txt`, or install `proxysnare-bin` via an AUR helper once published).
-
-### Nix / NixOS (Linux & macOS)
+Published for `linux/amd64` and `linux/arm64` on `ghcr.io/husx99/proxysnare` (`node:22-alpine`, non-root `node` user). Both architectures are scanned with Trivy and attested with SLSA build provenance before tag promotion:
 
 ```bash
-nix profile install github:HusX99/proxysnare
-# Or run without installing:
-nix run github:HusX99/proxysnare -- explain "protect http://localhost:3000 strict" --json
+docker pull ghcr.io/husx99/proxysnare:latest
+docker run --rm ghcr.io/husx99/proxysnare:latest --help
+```
+
+Container asset layout:
+
+| Path | Mode | Contents |
+| :--- | :-: | :--- |
+| `/usr/local/bin/proxysnare` | `0755` | Standalone zero-dependency CLI (`proxysnare-cli.cjs`) |
+| `/usr/share/proxysnare/proxysnare-guard.js` | `0644` | Standalone strict-mode browser guard |
+| `/usr/share/proxysnare/proxysnare-unified-guard.js` | `0644` | Combined ProxySnare + VeilBreak guard (< 315 KB) |
+| `/usr/share/proxysnare/SRI.txt` | `0644` | SHA-384 Subresource Integrity hashes and `guardHash` |
+| `/usr/share/doc/proxysnare/LICENSE` | `0644` | Apache License 2.0 |
+
+### GitHub Releases (Standalone CLI, Guard Bundles & npm Tarball)
+
+Every release publishes `proxysnare-cli.cjs`, `proxysnare-guard.js`, `proxysnare-unified-guard.js`, `SRI.txt`, `proxysnare-<version>.tgz`, `proxysnare-sbom.cdx.json`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sigstore.json`:
+
+```bash
+curl -fsSLO https://github.com/HusX99/proxysnare/releases/latest/download/proxysnare-cli.cjs
+chmod +x proxysnare-cli.cjs
+./proxysnare-cli.cjs --help
 ```
 
 ### Homebrew (macOS & Linux)
 
-Formula template: `packaging/homebrew/proxysnare.rb` (for `HusX99/homebrew-tap`):
+Formula template: `packaging/homebrew/proxysnare.rb` (auto-synced to `HusX99/homebrew-tap` on release):
 
 ```bash
 brew tap HusX99/tap
@@ -75,38 +63,22 @@ brew install HusX99/tap/proxysnare
 
 ### Scoop (Windows)
 
-Manifest template: `packaging/scoop/proxysnare.json` (for `HusX99/scoop-bucket`):
+Manifest template: `packaging/scoop/proxysnare.json` (auto-synced to `HusX99/scoop-bucket` on release):
 
 ```powershell
 scoop bucket add husx99 https://github.com/HusX99/scoop-bucket
 scoop install husx99/proxysnare
 ```
 
-### npm / Standalone CLI
+### Arch Linux (AUR)
+
+Recipe template: `packaging/aur/PKGBUILD` (auto-synced to `proxysnare-bin` on release):
 
 ```bash
-npm install -g proxysnare
-
-# Or download the standalone single-file bundle:
-curl -fsSLO https://github.com/HusX99/proxysnare/releases/latest/download/proxysnare-cli.cjs
-chmod +x proxysnare-cli.cjs
-./proxysnare-cli.cjs --help
+yay -S proxysnare-bin
 ```
 
-## 2. Installed Linux package layout
-
-All `.deb`, `.rpm`, and `.apk` packages are architecture-independent (`all` / `noarch`):
-
-| Path | Mode | Contents |
-| :--- | :-: | :--- |
-| `/usr/bin/proxysnare` | `0755` | Standalone zero-dependency CLI (`proxysnare-cli.cjs`) |
-| `/usr/share/proxysnare/proxysnare-guard.js` | `0644` | Standalone strict-mode browser guard |
-| `/usr/share/proxysnare/proxysnare-unified-guard.js` | `0644` | Combined ProxySnare + VeilBreak guard (< 315 KB) |
-| `/usr/share/proxysnare/SRI.txt` | `0644` | SHA-384 Subresource Integrity hashes and `guardHash` |
-| `/usr/share/doc/proxysnare/LICENSE` | `0644` | Apache License 2.0 |
-| `/usr/share/doc/proxysnare/README.md` | `0644` | Project documentation |
-
-## 3. Verifying downloads
+## Verifying Releases
 
 Check downloaded files against `SHA256SUMS.txt` before installing:
 
@@ -118,19 +90,36 @@ sha256sum --ignore-missing -c SHA256SUMS.txt
 shasum -a 256 --ignore-missing -c SHA256SUMS.txt
 ```
 
-When serving guard scripts from a CDN or reverse proxy, match the `integrity` attribute against `SRI.txt`.
+Verify the keyless Cosign signature on `SHA256SUMS.txt`:
 
-## 4. Maintainer local build (`nFPM v2.49.0`)
+```bash
+cosign verify-blob \
+  --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/HusX99/proxysnare/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  SHA256SUMS.txt
+```
 
-1. Check out the sibling `veilbreak` repo at `../veilbreak` so `proxysnare-unified-guard.js` builds cleanly.
-2. Build bundles and Linux packages (keep `version` in `packaging/nfpm.yaml` synced with `package.json`):
-   ```bash
-   npm run build:release
-   nfpm package -f packaging/nfpm.yaml -p deb -t dist/
-   nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
-   nfpm package -f packaging/nfpm.yaml -p apk -t dist/
-   ```
-3. Verify the npm tarball allowlist stays clean (`packaging/` and `flake.nix` must not appear):
-   ```bash
-   npm pack --dry-run
-   ```
+> Note: Always trigger manual `workflow_dispatch` releases from the release tag (`refs/tags/vX.Y.Z`) so the OIDC signer identity matches `@refs/tags/v`; for a historical release dispatched from `main`, replace `@refs/tags/v` with `@refs/heads/main`.
+
+Verify SLSA build provenance for GitHub Release files or the GHCR OCI image:
+
+```bash
+gh attestation verify proxysnare-cli.cjs --repo HusX99/proxysnare
+gh attestation verify oci://ghcr.io/husx99/proxysnare:latest --repo HusX99/proxysnare
+```
+
+When serving guard scripts from a CDN or reverse proxy, match the `<script>` `integrity` attribute against `SRI.txt`. The release CycloneDX SBOM is published alongside each tag as `proxysnare-sbom.cdx.json`.
+
+## Maintainer Local Build
+
+- Check out the sibling `veilbreak` repo at `../veilbreak` so `proxysnare-unified-guard.js` builds cleanly (or pass `--standalone-only` when building without VeilBreak).
+- Build standalone bundles and verify checksums:
+  ```bash
+  npm run build:release
+  (cd dist && sha256sum -c SHA256SUMS.txt)
+  ```
+- Verify the npm tarball allowlist stays clean (`packaging/` and `dist/` must not appear):
+  ```bash
+  npm pack --dry-run
+  ```

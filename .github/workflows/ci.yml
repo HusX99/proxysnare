@@ -263,12 +263,6 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS.txt >/dev/null)
           bash -n packaging/aur/PKGBUILD
           node -e 'JSON.parse(require("node:fs").readFileSync("packaging/scoop/proxysnare.json", "utf8"))'
-          PKG_VER="$(node -p 'require("./package.json").version')"
-          NFPM_VER="$(awk -F'"' '/^version:/ {print $2; exit}' packaging/nfpm.yaml)"
-          if [ "$PKG_VER" != "$NFPM_VER" ]; then
-            echo "ERROR: package.json version ($PKG_VER) != packaging/nfpm.yaml version ($NFPM_VER)" >&2
-            exit 1
-          fi
 
       - name: Verify npm tarball hygiene (strict allowlist)
         if: matrix.node == '22'
@@ -291,7 +285,7 @@ jobs:
             const bad = data[0].files
               .map((f) => String(f.path || "").replace(/^\.\//, ""))
               .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));
-            if (bad.length) {
+            if (data[0].files.length === 0 || bad.length > 0) {
               console.error("ERROR: Unexpected artifact(s) leaked into npm tarball:", bad);
               process.exit(1);
             }

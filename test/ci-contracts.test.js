@@ -268,16 +268,47 @@ test("release.yml gates publish-oci on publish, orders dual-arch Trivy scans wit
   assert.match(trivySteps[1], /skip-setup-trivy:\s*"true"/);
 });
 
-test("CircleCI config preserves 5-distro verification, SHA-256 nFPM verification, and signed-by .asc APT keyring", () => {
-  const cci = read(".circleci/config.yml");
-  for (const image of ["cimg/node:22.14", "debian:13-slim", "ubuntu:24.04", "fedora:42", "rockylinux:9", "alpine:3.21"]) {
-    assert.ok(cci.includes(image), `CircleCI must include ${image}`);
+test("Redundant CircleCI, nFPM, and Nix flake files are absent and release.yml keeps lean signed release channels", () => {
+  for (const removed of [".circleci/config.yml", "packaging/nfpm.yaml", "flake.nix"]) {
+    assert.equal(fs.existsSync(path.join(ROOT, removed)), false, `${removed} must remain absent`);
   }
-  assert.match(cci, /signed-by=\/etc\/apt\/keyrings\/nodesource\.asc/);
-  assert.doesNotMatch(cci, /\bgnupg\b/, "Ubuntu 24.04 APT reads .asc keyrings natively via gpgv without installing gnupg");
-  assert.doesNotMatch(cci, /trusted=yes|apt-key|--allow-unauthenticated/i);
-  assert.match(cci, /sha256sum -c -/);
-  assert.doesNotMatch(cci, /\b(?:python3(?:\b|$)|pip3?\s+install|pytest\b)\b/i);
+  assert.equal(fs.existsSync(path.join(ROOT, ".circleci")), false, ".circleci directory must remain absent");
+
+  const rel = read(".github/workflows/release.yml");
+  assert.doesNotMatch(rel, /\bnfpm\b/i, "release.yml must omit nFPM");
+  assert.doesNotMatch(rel, /\bverify-packages\b/, "release.yml must omit verify-packages");
+  assert.doesNotMatch(rel, /\.(?:deb|rpm|apk)\b/, "release.yml must omit .deb/.rpm/.apk artifacts");
+
+  const buildJob = extractJob(rel, "verify-and-build");
+  assert.match(buildJob, /cyclonedx/, "verify-and-build must generate CycloneDX SBOM");
+  assert.match(buildJob, /proxysnare-sbom\.cdx\.json/, "verify-and-build must verify and upload CycloneDX SBOM");
+  assert.match(buildJob, /SHA256SUMS\.txt/, "verify-and-build must generate unified SHA256SUMS.txt");
+  for (const lockstepFile of [
+    "package.json",
+    "Dockerfile",
+    "packaging/Dockerfile.oci",
+    "assets/badges/version.svg",
+    "bin/proxysnare.js",
+    "src/browser-guard.js",
+    "CHANGELOG.md",
+  ]) {
+    assert.ok(buildJob.includes(lockstepFile), `release.yml verify-and-build must check version parity for ${lockstepFile}`);
+  }
+
+  const pubJob = extractJob(rel, "publish");
+  assert.match(pubJob, /^\s+needs:\s*\[verify-and-build\]/m, "publish must depend only on verify-and-build");
+  assert.match(pubJob, /cosign sign-blob/, "publish must sign SHA256SUMS.txt with keyless Cosign");
+  assert.match(pubJob, /actions\/attest-build-provenance@/, "publish must attest SLSA build provenance");
+  assert.match(pubJob, /proxysnare-sbom\.cdx\.json/, "publish must publish CycloneDX SBOM");
+
+  extractJob(rel, "publish-oci");
+  extractJob(rel, "sync-taps");
+  extractJob(rel, "publish-aur");
+  const npmJob = extractJob(rel, "publish-npm");
+  assert.match(npmJob, /npm publish --provenance --access public/, "publish-npm must publish via OIDC provenance");
+
+  const ci = read(".github/workflows/ci.yml");
+  assert.doesNotMatch(ci, /packaging\/nfpm\.yaml|\bnfpm\b/i, "ci.yml must not reference packaging/nfpm.yaml");
 });
 
 test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 100% SemVer lockstep", () => {
@@ -285,7 +316,6 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   const ver = pkg.version;
   assert.match(ver, /^[0-9]+\.[0-9]+\.[0-9]+$/, "package.json version must be strict MAJOR.MINOR.PATCH");
 
-  assert.match(read("packaging/nfpm.yaml"), new RegExp(`^version:\\s*"?${ver.replace(/\./g, "\\.")}"?$`, "m"));
   assert.ok(read("Dockerfile").includes(`ARG VERSION=${ver}`), "Dockerfile VERSION drift");
   assert.ok(read("packaging/Dockerfile.oci").includes(`ARG VERSION=${ver}`), "packaging/Dockerfile.oci VERSION drift");
   assert.ok(read("assets/badges/version.svg").includes(ver), "assets/badges/version.svg version drift");

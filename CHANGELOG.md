@@ -3,6 +3,12 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.3.2] - 2026-12-20
+
+### Changed
+- **Lean CI & Distribution Pipeline:** Removed redundant `.circleci/config.yml`, `packaging/nfpm.yaml`, `flake.nix`, and the `.deb`/`.rpm`/`.apk` `verify-packages` release matrix while keeping full GitHub Actions CI (Linux Node 20/22 with coverage + ESM + strict TypeScript, Windows 2025, macOS 15, real Chromium smoke), signed GitHub Releases (`proxysnare-cli.cjs`, browser guards, `SRI.txt`, npm tarball, CycloneDX SBOM, `SHA256SUMS.txt`, keyless Cosign, and SLSA provenance), multi-arch GHCR OCI (`linux/amd64`, `linux/arm64` with dual-arch Trivy + SLSA), npm OIDC Trusted Publishing (`--provenance`), and automated Homebrew, Scoop, and Arch AUR syncs.
+- **Lockstep Release Verification & Docs:** Expanded `.github/workflows/release.yml` version parity checks to cover `package.json`, `Dockerfile`, `packaging/Dockerfile.oci`, `assets/badges/version.svg`, `bin/proxysnare.js`, `src/browser-guard.js`, and `CHANGELOG.md`, updated `docs/PACKAGING.md` and `README.md` for the lean distribution channels, and updated `test/ci-contracts.test.js`.
+
 ## [2.3.1] - 2026-12-20
 
 ### Fixed

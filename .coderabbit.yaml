@@ -28,14 +28,12 @@ reviews:
       instructions: "Verify tests use Node built-in assert/test runner with adversarial bypass/MITM coverage and zero Python dependencies."
     - path: ".github/workflows/**/*.yml"
       instructions: "Verify Node 20/22 CI steps, sibling veilbreak integration checkout, strict TypeScript checking, npm pack hygiene checks, Trivy SARIF/CVE gates, pinned Gitleaks, CycloneDX SBOM, keyless Cosign/SLSA attestation, GHCR multi-arch OCI build, no secrets.* in if: expressions, and zero Python usage."
-    - path: ".circleci/**"
-      instructions: "Verify multi-distro Linux package verification (Debian 13, Ubuntu 24.04, Fedora 42, Rocky 9, Alpine 3.21), pinned nFPM SHA-256 checks, sibling veilbreak checkout, unified guard < 315,000 byte cap, and zero Python usage."
     - path: "packaging/**"
-      instructions: "Verify packaging manifests (nfpm.yaml, AUR PKGBUILD, Homebrew formula, Scoop manifest, Dockerfile.oci) stay version-synced with package.json, enforce non-root USER node and OCI labels in Dockerfile.oci, keep all guard bundles + SRI.txt intact, and never leak into npm pack."
+      instructions: "Verify packaging manifests (AUR PKGBUILD, Homebrew formula, Scoop manifest, Dockerfile.oci) stay aligned with release.yml and package.json, enforce non-root USER node and OCI labels in Dockerfile.oci, keep all guard bundles + SRI.txt intact, and never leak into npm pack."
     - path: "Dockerfile"
       instructions: "Verify multi-stage node:22-alpine standalone build (--standalone-only), non-root USER node, executable /usr/local/bin/proxysnare, LICENSE + OCI labels, minimal build context via .dockerignore, and zero CRITICAL CVEs."
     - path: "renovate.json"
-      instructions: "Verify valid Renovate JSON schema, osvVulnerabilityAlerts enabled, Monday UTC schedule, grouped rules for npm, GitHub Actions, and Docker images (debian, alpine, fedora, rockylinux, ubuntu, cimg/node, node), and Dockerfile.oci tracking."
+      instructions: "Verify valid Renovate JSON schema, osvVulnerabilityAlerts enabled, Monday UTC schedule, grouped rules for npm, GitHub Actions, and Docker node base images, and Dockerfile.oci tracking."
   tools:
     actionlint:
       enabled: true

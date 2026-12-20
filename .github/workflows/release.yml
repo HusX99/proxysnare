@@ -83,7 +83,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify release tag and packaging manifest match package.json version
+      - name: Verify release tag and lockstep version parity with package.json
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
@@ -91,6 +91,10 @@ jobs:
         run: |
           set -euo pipefail
           PKG_VER="$(node -p 'require("./package.json").version')"
+          if ! printf '%s\n' "$PKG_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: package.json version '$PKG_VER' must match ^[0-9]+\.[0-9]+\.[0-9]+$" >&2
+            exit 1
+          fi
           EXPECTED_TAG="v${PKG_VER}"
           if [ -n "$INPUT_TAG" ]; then
             if [ "$INPUT_TAG" != "$EXPECTED_TAG" ]; then
@@ -107,12 +111,17 @@ jobs:
               exit 1
             fi
           fi
-          grep -Eq "^version:[[:space:]]*\"?${PKG_VER}\"?$" packaging/nfpm.yaml
+          grep -Fxq "ARG VERSION=${PKG_VER}" Dockerfile
+          grep -Fxq "ARG VERSION=${PKG_VER}" packaging/Dockerfile.oci
+          grep -Fq "${PKG_VER}" assets/badges/version.svg
+          grep -Fq "\"${PKG_VER}\"" bin/proxysnare.js
+          grep -Fq "\"${PKG_VER}\"" src/browser-guard.js
+          grep -Fq "## [${PKG_VER}] - " CHANGELOG.md
 
       - name: Run test suite
         run: npm test
 
-      - name: Build release bundles, verify npm allowlist, and package .deb/.rpm/.apk via nFPM v2.49.0
+      - name: Build release bundles, verify npm allowlist, and pack npm tarball
         run: |
           set -euo pipefail
           npm run build:release
@@ -122,7 +131,7 @@ jobs:
           [ "$unified_bytes" -lt 315000 ]
           (cd dist && sha256sum -c SHA256SUMS.txt)
 
-          # Verify strict npm tarball allowlist (even when dist/, packaging/, and flake.nix exist on disk)
+          # Verify strict npm tarball allowlist (even when dist/ and packaging/ exist on disk)
           pack_json="$(npm pack --dry-run --json)"
           printf '%s\n' "$pack_json" | node -e '
             const fs = require("node:fs");
@@ -157,18 +166,6 @@ jobs:
           fi
           mv "$EXPECTED_TGZ" "dist/$EXPECTED_TGZ"
 
-          NFPM_VERSION="2.49.0"
-          NFPM_SHA256="2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
-          mkdir -p /tmp/nfpm
-          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
-            -o /tmp/nfpm/nfpm.tar.gz
-          printf '%s  /tmp/nfpm/nfpm.tar.gz\n' "$NFPM_SHA256" | sha256sum -c -
-          tar -xzf /tmp/nfpm/nfpm.tar.gz -C /tmp/nfpm nfpm
-          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p deb -t dist/
-          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
-          /tmp/nfpm/nfpm package -f packaging/nfpm.yaml -p apk -t dist/
-          rm -rf /tmp/nfpm
-
       - name: Generate CycloneDX SBOM via Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -201,9 +198,6 @@ jobs:
               SRI.txt \
               proxysnare-sbom.cdx.json \
               "$EXPECTED_TGZ" \
-              proxysnare_*.deb \
-              proxysnare-*.rpm \
-              proxysnare_*.apk \
               > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
@@ -221,55 +215,11 @@ jobs:
             proxysnare/dist/proxysnare-sbom.cdx.json
             proxysnare/dist/SHA256SUMS.txt
             proxysnare/dist/*.tgz
-            proxysnare/dist/*.deb
-            proxysnare/dist/*.rpm
-            proxysnare/dist/*.apk
           if-no-files-found: error
-
-  verify-packages:
-    name: Smoke-Test ${{ matrix.distro }} Package
-    needs: verify-and-build
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - distro: Debian 13 (.deb)
-            image: debian:13-slim
-            install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update -qq -o Acquire::Languages=none && apt-get install -y -qq --no-install-recommends /pkg/proxysnare_*.deb"
-          - distro: Fedora 42 (.rpm)
-            image: fedora:42
-            install_cmd: "dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs -q /pkg/proxysnare-*.rpm"
-          - distro: Rocky 9 (.rpm)
-            image: rockylinux:9
-            install_cmd: "dnf module enable -y -q nodejs:22 && dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs -q /pkg/proxysnare-*.rpm"
-          - distro: Alpine 3.21 (.apk)
-            image: alpine:3.21
-            install_cmd: "apk add --no-cache --allow-untrusted /pkg/proxysnare_*.apk"
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: proxysnare-release-assets
-          path: dist
-
-      - name: Verify package installation and CLI inside ${{ matrix.image }}
-        env:
-          DOCKER_IMAGE: ${{ matrix.image }}
-          INSTALL_CMD: ${{ matrix.install_cmd }}
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD/dist:/pkg:ro" -e INSTALL_CMD="$INSTALL_CMD" "$DOCKER_IMAGE" sh -eu -c '
-            eval "$INSTALL_CMD"
-            proxysnare --help >/dev/null
-            out="$(proxysnare explain "protect http://localhost:3000 strict" --json)"
-            printf "%s\n" "$out" | node -e "const d=JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if(!d.ok || d.options.target!==\"http://localhost:3000\" || d.options.mode!==\"strict\") process.exit(1);"
-            test -r /usr/share/proxysnare/proxysnare-unified-guard.js
-            test -r /usr/share/proxysnare/SRI.txt
-          '
 
   publish:
     name: Sign, Attest & Publish GitHub Release
-    needs: [verify-and-build, verify-packages]
+    needs: [verify-and-build]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
@@ -308,9 +258,6 @@ jobs:
             dist/SHA256SUMS.txt
             dist/SHA256SUMS.txt.sigstore.json
             dist/*.tgz
-            dist/*.deb
-            dist/*.rpm
-            dist/*.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -327,9 +274,6 @@ jobs:
             dist/SHA256SUMS.txt
             dist/SHA256SUMS.txt.sigstore.json
             dist/*.tgz
-            dist/*.deb
-            dist/*.rpm
-            dist/*.apk
 
   publish-oci:
     name: Scan, Publish Multi-Arch OCI (GHCR) & Attest

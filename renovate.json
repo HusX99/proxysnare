@@ -41,20 +41,14 @@
       "groupSlug": "github-actions"
     },
     {
-      "description": "Group Docker base and CI test container image updates",
+      "description": "Group Docker base image updates",
       "matchDatasources": [
         "docker"
       ],
       "matchPackageNames": [
-        "debian",
-        "alpine",
-        "fedora",
-        "rockylinux",
-        "ubuntu",
-        "cimg/node",
         "node"
       ],
-      "groupName": "Docker base & CI images",
+      "groupName": "Docker base images",
       "groupSlug": "docker-images"
     }
   ]

@@ -33,18 +33,20 @@ An attacker captures one valid checkout request in Burp Suite or Caido, changes 
 
 ## Quickstart
 
-Needs Node.js 20+ and installs with zero external dependencies. The standalone reverse proxy auto-injects the browser guard into HTML pages:
+Needs Node.js 20+ and installs with zero external dependencies. The standalone reverse proxy auto-injects the browser guard into HTML pages. Install via npm/npx (OIDC provenance), multi-arch GHCR OCI container (`ghcr.io/husx99/proxysnare:latest`), Homebrew, Scoop, Arch AUR, or signed GitHub Releases (`SHA256SUMS.txt` + Cosign + SLSA + CycloneDX SBOM) — see [Packaging Guide](docs/PACKAGING.md):
 
 ```bash
-git clone https://github.com/HusX99/proxysnare.git
-cd proxysnare
+# Install globally (or run directly via `npx proxysnare ...`)
+npm install -g proxysnare
+# Or pull the multi-arch OCI container (linux/amd64, linux/arm64)
+docker run --rm ghcr.io/husx99/proxysnare:latest --help
 
-# 1. Try the interactive local demo
-node bin/proxysnare.js demo --port 8088 --mode strict
+# Try the interactive local demo
+proxysnare demo --port 8088 --mode strict
 
-# 2. Protect any backend app (Node, Python, Go, Rust, PHP, Java, .NET)
+# Protect any backend app (Node, Python, Go, Rust, PHP, Java, .NET)
 PROXYSNARE_SECRET="$(openssl rand -hex 32)" \
-node bin/proxysnare.js protect \
+proxysnare protect \
   --target http://127.0.0.1:3000 \
   --port 8080 \
   --mode balanced \
@@ -53,7 +55,7 @@ node bin/proxysnare.js protect \
 ```
 
 > [!TIP]
-> Preview any setup in plain English without starting a server: `node bin/proxysnare.js explain "block caido and burp repeater on http://localhost:3000 on port 8080"`. For production, store bans in a writable service directory and add `--hardness hardened --no-debug-headers`.
+> Preview any setup in plain English without starting a server: `proxysnare explain "block caido and burp repeater on http://localhost:3000 on port 8080"`. For production, store bans in a writable service directory and add `--hardness hardened --no-debug-headers`.
 
 Or mount in Express (for combined ProxySnare + VeilBreak protection, use `createUnifiedShield` or `createUnifiedMiddleware` from `proxysnare/unified`):
 

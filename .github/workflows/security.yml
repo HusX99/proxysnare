@@ -207,7 +207,6 @@ jobs:
               "renovate.json",
               ".gitleaks.toml",
               ".coderabbit.yaml",
-              "flake.nix",
             ]);
             const bad = data[0].files
               .map((f) => String(f.path || "").replace(/^\.\//, ""))
