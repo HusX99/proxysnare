@@ -137,8 +137,7 @@ jobs:
               p === "README.md" ||
               p.startsWith("src/") ||
               p.startsWith("bin/") ||
-              p.startsWith("docs/") ||
-              p.startsWith("assets/");
+              p.startsWith("docs/");
             const bad = data[0].files
               .map((f) => String(f.path || "").replace(/^\.\//, ""))
               .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));
@@ -938,8 +937,7 @@ jobs:
               p === "README.md" ||
               p.startsWith("src/") ||
               p.startsWith("bin/") ||
-              p.startsWith("docs/") ||
-              p.startsWith("assets/");
+              p.startsWith("docs/");
             const bad = data[0].files
               .map((f) => String(f.path || "").replace(/^\.\//, ""))
               .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));

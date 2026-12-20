@@ -184,6 +184,69 @@ test("ci.yml avoids tag trigger storms and isolates @types/node from node_shims 
   );
 });
 
+test("ci.yml runs real headless Chromium smoke job in $RUNNER_TEMP/pw without npm tarball or dependency leaks", () => {
+  const ci = read(".github/workflows/ci.yml");
+  const job = extractJob(ci, "browser-smoke");
+  assert.match(job, /^\s+runs-on:\s*ubuntu-latest\b/m);
+  assert.match(job, /^\s+timeout-minutes:\s*\d+/m);
+
+  const checkoutSteps = extractStepsUsing(job, "actions/checkout@");
+  assert.equal(checkoutSteps.length, 1, "browser-smoke must checkout repo with SHA-pinned actions/checkout");
+  assert.match(checkoutSteps[0], /persist-credentials:\s*false/);
+
+  const nodeSteps = extractStepsUsing(job, "actions/setup-node@");
+  assert.equal(nodeSteps.length, 1, "browser-smoke must setup Node via SHA-pinned actions/setup-node");
+
+  const cacheSteps = extractStepsUsing(job, "actions/cache@");
+  assert.equal(cacheSteps.length, 1, "browser-smoke must cache Playwright binaries via SHA-pinned actions/cache");
+
+  assert.match(job, /^\s+id:\s*pw_cache\b/m, "browser-smoke actions/cache step must declare id: pw_cache");
+  assert.match(job, /--prefix\s+"\$RUNNER_TEMP\/pw"/, "Playwright must install outside the repo in $RUNNER_TEMP/pw");
+  assert.match(job, /--ignore-scripts/, "Playwright npm install must pass --ignore-scripts");
+  assert.match(job, /playwright(?:-core)?@[0-9]+\.[0-9]+\.[0-9]+/, "Playwright version in CI must be pinned");
+  assert.match(
+    job,
+    /if:\s*steps\.pw_cache\.outputs\.cache-hit\s*!=\s*'true'/,
+    "browser-smoke must skip Chromium headless-shell download on cache hit"
+  );
+  assert.match(
+    job,
+    /playwright(?:-core)?"\s+install\s+--only-shell\s+chromium\b/,
+    "browser-smoke must install Chromium headless shell only"
+  );
+  assert.match(
+    job,
+    /playwright(?:-core)?"\s+install-deps\s+chromium-headless-shell\b/,
+    "browser-smoke must install headless-shell OS dependencies"
+  );
+  assert.doesNotMatch(
+    job,
+    /playwright(?:-core)?"\s+install\s+--with-deps\s+chromium\b/,
+    "browser-smoke must not unconditionally download full Chromium"
+  );
+  assert.match(job, /NODE_PATH="\$RUNNER_TEMP\/pw\/node_modules"\s+node\s+test\/browser-smoke\.mjs/);
+  assert.match(job, /git status --porcelain/);
+
+  const smokePath = path.join(ROOT, "test", "browser-smoke.mjs");
+  assert.ok(fs.existsSync(smokePath), "test/browser-smoke.mjs must exist");
+
+  const pkg = JSON.parse(read("package.json"));
+  assert.ok(
+    !pkg.files.some((f) => {
+      const norm = String(f).replace(/^\.\//, "").replace(/\/+$/, "");
+      return norm === "test" || norm === "test/browser-smoke.mjs" || norm.startsWith("test/");
+    }),
+    "test/ and test/browser-smoke.mjs must remain excluded from npm tarball files allowlist"
+  );
+  for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"]) {
+    const val = pkg[field];
+    assert.ok(
+      val === undefined || val === false || (typeof val === "object" && val !== null && Object.keys(val).length === 0),
+      `package.json must keep zero ${field}`
+    );
+  }
+});
+
 test("release.yml gates publish-oci on publish, orders dual-arch Trivy scans with shared cache, and attests before promotion", () => {
   const rel = read(".github/workflows/release.yml");
   const oci = extractJob(rel, "publish-oci");
@@ -276,4 +339,108 @@ test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README
   assert.ok(readme.includes("npx skills add HusX99/proxysnare"));
   assert.ok(readme.includes("https://skills.sh/husx99/proxysnare/proxysnare"));
   assert.ok(readme.includes("(skills/proxysnare/SKILL.md)"));
+});
+
+test("npm tarball excludes assets/, README uses raw GitHub asset URLs, and workflow allowlists reject assets/", () => {
+  const pkg = JSON.parse(read("package.json"));
+  assert.ok(
+    !pkg.files.some((f) => {
+      const norm = String(f).replace(/^\.\//, "").replace(/\/+$/, "");
+      return norm === "assets" || norm.startsWith("assets/");
+    }),
+    "assets/ must be excluded from package.json files allowlist"
+  );
+
+  for (const wf of [".github/workflows/ci.yml", ".github/workflows/security.yml", ".github/workflows/release.yml"]) {
+    assert.doesNotMatch(
+      read(wf),
+      /startsWith\(["']assets\/["']\)/,
+      `${wf} npm tarball allowlist must strictly exclude assets/`
+    );
+  }
+
+  const readme = read("README.md");
+  assert.doesNotMatch(
+    readme,
+    /\b(?:src|srcset)=["'](?:\.\/)?assets\//,
+    "README.md must not use relative assets/ image URLs after removing assets/ from npm tarball"
+  );
+  assert.match(
+    readme,
+    /https:\/\/raw\.githubusercontent\.com\/HusX99\/proxysnare\/main\/assets\/proxysnare-hero-light\.svg/
+  );
+  assert.match(
+    readme,
+    /https:\/\/raw\.githubusercontent\.com\/HusX99\/proxysnare\/main\/assets\/proxysnare-arch-light\.svg/
+  );
+});
+
+test("security.yml enforces Trivy HIGH,CRITICAL SARIF gate (ignore-unfixed) and zero-dependency assertion instead of temp-lockfile npm audit", () => {
+  const sec = read(".github/workflows/security.yml");
+
+  const trivyJob = extractJob(sec, "trivy-fs");
+  const trivySteps = extractStepsUsing(trivyJob, "aquasecurity/trivy-action@");
+  assert.equal(trivySteps.length, 1, "trivy-fs must run a single-pass Trivy scan");
+  assert.match(trivySteps[0], /format:\s*"sarif"/);
+  assert.match(trivySteps[0], /ignore-unfixed:\s*true/);
+  assert.match(trivySteps[0], /exit-code:\s*"0"/);
+  assert.match(trivyJob, /HIGH,CRITICAL/, "trivy-fs must gate on both HIGH and CRITICAL severities");
+  assert.match(trivyJob, /HIGH\|CRITICAL/, "SARIF message regex must detect both HIGH and CRITICAL severities");
+  assert.match(trivyJob, /tags\.includes\("HIGH"\)/, "SARIF tag check must fail on HIGH findings");
+  assert.match(trivyJob, /tags\.includes\("CRITICAL"\)/, "SARIF tag check must fail on CRITICAL findings");
+  assert.match(trivyJob, /res\?\.level[\s\S]*===\s*"error"/, "SARIF gate must fall back to SARIF level === 'error'");
+
+  const gitleaksJob = extractJob(sec, "gitleaks");
+  assert.doesNotMatch(gitleaksJob, /\/tmp\/gitleaks\b/, "gitleaks must not use fixed /tmp/gitleaks directory");
+  assert.match(
+    gitleaksJob,
+    /(?:\$RUNNER_TEMP\/gitleaks|mktemp -d)/,
+    "gitleaks must use $RUNNER_TEMP/gitleaks or mktemp -d"
+  );
+
+  const scJob = extractJob(sec, "node-supply-chain");
+  assert.doesNotMatch(scJob, /\bnpm audit\b/, "0-dependency package should not run redundant temp-lockfile npm audit");
+  assert.doesNotMatch(scJob, /--package-lock-only/, "security.yml must not generate a throwaway package-lock.json");
+  for (const field of ["dependencies", "optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"]) {
+    assert.ok(scJob.includes(`"${field}"`), `node-supply-chain must assert zero ${field} in package.json`);
+  }
+});
+
+test("ci.yml wires built-in Node coverage gate and ESM consumer smoke check covering every package.json subpath export", () => {
+  const pkg = JSON.parse(read("package.json"));
+  const testScript = String(pkg.scripts?.test || "");
+  const covScript = String(pkg.scripts?.coverage || "");
+  assert.match(covScript, /--experimental-test-coverage/);
+  assert.match(covScript, /--test-coverage-include=/);
+  const floorMatch = covScript.match(/--test-coverage-lines=(\d+)/);
+  assert.ok(floorMatch, "package.json coverage script must enforce --test-coverage-lines=<floor>");
+  const floor = Number(floorMatch[1]);
+  assert.ok(floor >= 80 && floor <= 95, `coverage floor ${floor} should be realistic (80..95)`);
+
+  // Every test/*.test.js file on disk must be wired into both npm test and npm run coverage
+  const diskTestFiles = fs
+    .readdirSync(path.join(ROOT, "test"))
+    .filter((f) => f.endsWith(".test.js"))
+    .sort()
+    .map((f) => `test/${f}`);
+  assert.ok(diskTestFiles.length >= 10, "Expected modular test/*.test.js files");
+  for (const tf of diskTestFiles) {
+    assert.ok(testScript.split(/\s+/).includes(tf), `package.json scripts.test missing ${tf}`);
+    assert.ok(covScript.split(/\s+/).includes(tf), `package.json scripts.coverage missing ${tf}`);
+  }
+
+  const ci = read(".github/workflows/ci.yml");
+  const testJob = extractJob(ci, "test");
+  assert.match(testJob, /\bnpm run coverage\b/, "ci.yml Node 22 test job must run npm run coverage");
+  assert.match(testJob, /node --input-type=module\b/, "ci.yml must run a runtime ESM consumer smoke check");
+
+  const jsExports = Object.keys(pkg.exports || {}).filter((k) => k !== "./package.json");
+  assert.ok(jsExports.length >= 9, "Expected root + 8 subpath JS exports in package.json");
+  for (const sub of jsExports) {
+    const specifier = sub === "." ? "proxysnare" : `proxysnare/${sub.slice(2)}`;
+    assert.ok(
+      testJob.includes(`from "${specifier}"`),
+      `ci.yml ESM smoke check must import "${specifier}"`
+    );
+  }
 });

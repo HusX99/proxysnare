@@ -78,10 +78,59 @@ jobs:
         if: matrix.node == '22'
         run: npm install --prefer-offline --no-save --no-package-lock --ignore-scripts typescript@5.9.3
 
-      - name: Run Node.js test suite
+      - name: Run Node.js test suite (with built-in coverage gate on Node 22)
         env:
           CI_REQUIRE_TSC: ${{ matrix.node == '22' && '1' || '' }}
-        run: npm test
+          NODE_MAJOR: ${{ matrix.node }}
+        run: |
+          set -euo pipefail
+          if [ "$NODE_MAJOR" = "22" ]; then
+            npm run coverage
+          else
+            npm test
+          fi
+
+      - name: Verify Node ESM consumer runtime exports (root + all subpaths)
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            import * as root from "proxysnare";
+            import { createProxySnareEngine as namedEngine } from "proxysnare";
+            import * as presets from "proxysnare/presets";
+            import * as detector from "proxysnare/detector";
+            import * as middleware from "proxysnare/middleware";
+            import * as browserGuard from "proxysnare/browser-guard";
+            import * as unified from "proxysnare/unified";
+            import * as nl from "proxysnare/nl";
+            import * as rateLimit from "proxysnare/rate-limit";
+            import * as polymorphic from "proxysnare/polymorphic";
+
+            assert.equal(typeof namedEngine, "function");
+            const checks = {
+              ".": [root, ["createProxySnareEngine", "createProxySnareMiddleware", "createProxySnareServer", "createUnifiedShield", "buildBrowserGuardScript", "compileNaturalLanguage", "createTrialRateLimiter", "evaluateBlindTelemetry"], ["SECURITY_PRESETS", "PROXY_LEAK_HEADERS", "HARDNESS_PROFILES"]],
+              "./presets": [presets, ["normalizeMode", "resolvePreset"], ["VALID_MODES", "SECURITY_PRESETS"]],
+              "./detector": [detector, ["createProxySnareEngine", "evaluatePreBodyMinScore", "verifyPowSolution"], ["PROXY_LEAK_HEADERS", "CLEAN_ASCII_PATH_RE"]],
+              "./middleware": [middleware, ["createProxySnareMiddleware", "createProxySnareServer", "injectGuardIntoHtml", "stripScriptBySrc", "escapeHtmlAttr"], []],
+              "./browser-guard": [browserGuard, ["buildBrowserGuardScript", "computeGuardIntegrity", "escapeInlineJson"], []],
+              "./unified": [unified, ["createUnifiedMiddleware", "createUnifiedShield"], []],
+              "./nl": [nl, ["compileNaturalLanguage"], []],
+              "./rate-limit": [rateLimit, ["createTrialRateLimiter", "resolveHardnessProfile", "computeDynamicPowBits", "extractSubnetKey"], ["HARDNESS_PROFILES", "VALID_HARDNESS_LEVELS", "DEFAULT_LOCKOUT_SCHEDULE_MS"]],
+              "./polymorphic": [polymorphic, ["createPolymorphicTicketStore", "evaluateBlindTelemetry", "verifyHumanKinematics", "verifyWebglGpuCoherence", "signCapabilityCookie", "verifyCapabilityCookie"], ["SOFTWARE_WEBGL_RE", "MOBILE_IAB_RE"]],
+            };
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const jsExports = Object.keys(pkg.exports).filter((k) => k !== "./package.json");
+            assert.deepEqual(Object.keys(checks).sort(), jsExports.sort(), "ESM smoke test must cover every JS subpath in package.json exports");
+            assert.equal(pkg.exports["./package.json"], "./package.json");
+            for (const [sub, [mod, fns, objs]] of Object.entries(checks)) {
+              for (const fn of fns) assert.equal(typeof mod[fn], "function", `${sub}: expected function ${fn}`);
+              for (const obj of objs) assert.equal(typeof mod[obj], "object", `${sub}: expected object ${obj}`);
+            }
+            assert.equal(nl.compileNaturalLanguage("block repeater on http://localhost:3000").intent, "protect");
+            assert.equal(presets.resolvePreset("balanced").mode, "balanced");
+            console.log("Verified ESM runtime exports (" + jsExports.length + " entrypoints)");
+          '
 
       - name: Verify TypeScript declarations (root + subpath exports)
         if: matrix.node == '22'
@@ -238,8 +287,7 @@ jobs:
               p === "README.md" ||
               p.startsWith("src/") ||
               p.startsWith("bin/") ||
-              p.startsWith("docs/") ||
-              p.startsWith("assets/");
+              p.startsWith("docs/");
             const bad = data[0].files
               .map((f) => String(f.path || "").replace(/^\.\//, ""))
               .filter((p) => !allowed(p) || /\.(?:py|pyc|pyo|pyw|tgz)$/i.test(p) || p.split("/").includes("__pycache__"));
@@ -383,3 +431,50 @@ jobs:
             if (!d.ok || d.options?.target !== "http://localhost:3000" || d.options?.mode !== "strict") process.exit(1);
           '
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+
+  browser-smoke:
+    name: Real Browser Smoke (Ubuntu Chromium, Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Cache Playwright Chromium headless-shell binaries
+        id: pw_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: proxysnare-pw-chromium-shell-${{ runner.os }}-1.66.1
+
+      - name: Install Playwright outside repo ($RUNNER_TEMP/pw)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund --no-package-lock --ignore-scripts playwright@1.66.1
+
+      - name: Install Chromium headless-shell binary (on cache miss)
+        if: steps.pw_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --only-shell chromium
+
+      - name: Install Chromium headless-shell OS dependencies
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install-deps chromium-headless-shell
+
+      - name: Run real headless Chromium smoke test for /__proxysnare/guard.js
+        run: |
+          set -euo pipefail
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/browser-smoke.mjs
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "ERROR: browser-smoke polluted working tree" >&2
+            git status --short >&2
+            exit 1
+          fi

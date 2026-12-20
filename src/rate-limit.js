@@ -779,25 +779,25 @@ function createTrialRateLimiter(options = {}) {
     const uRec = uaState.get(uaKey);
     const uaTrialAlive = Boolean(uRec && (uRec.trialExp ?? uRec.exp) > now);
     const uaStrikes = uaTrialAlive ? uRec.strikes : 0;
+    const uaTier = uRec && uRec.exp > now ? uRec.tier : 0;
     const iRec = ipState.get(normIp);
     const ipTrialAlive = Boolean(iRec && (iRec.trialExp ?? iRec.exp) > now);
     const ipTrials = ipTrialAlive ? iRec.trials : 0;
     const ipTier = iRec && iRec.exp > now ? iRec.tier : 0;
+    const effLevel = Math.max(uaStrikes, uaTier, ipTier);
     const extraPowBits =
-      uaStrikes > 0
-        ? uaStrikes * powStepBits
-        : ipTier > 0
-          ? ipTier * powStepBits
-          : ipTrials >= 3
-            ? powStepBits
-            : 0;
+      effLevel > 0
+        ? effLevel * powStepBits
+        : ipTrials >= 3
+          ? powStepBits
+          : 0;
 
     return {
       allowed: true,
       blocked: false,
       scope: "none",
       retryAfterMs: 0,
-      tier: Math.max(uRec && uRec.exp > now ? uRec.tier : 0, ipTier),
+      tier: Math.max(uaTier, ipTier),
       reason: "",
       uaStrikes,
       ipStrikes: ipTrials,
@@ -862,6 +862,8 @@ function createTrialRateLimiter(options = {}) {
 
     // Repeat-offender escalation: once an IP has already been banned within `banMemoryMs`,
     // ANY subsequent hard failure escalates immediately to the next lockout tier.
+    // Once a UA key has already been banned within its state TTL, ANY subsequent failure
+    // escalates immediately to the next UA lockout tier.
     // Counters are cleared for the locked-out scope while `tier` is retained as long-term memory.
     if (nextIpHard >= ipHardThreshold || nextIpTrials >= maxTrialsPerWindow || (hard && nextIpTier > 0)) {
       nextIpTier += 1;
@@ -875,6 +877,8 @@ function createTrialRateLimiter(options = {}) {
       totalLockouts += 1;
       nextIpHard = 0;
       nextIpTrials = 0;
+      nextUaStrikes = 0;
+      nextUaTrials = 0;
 
       if (subnetHardThreshold > 0 && subnet && hard) {
         const prevS = subnetOffenders.get(subnet);
@@ -897,7 +901,7 @@ function createTrialRateLimiter(options = {}) {
         }
       }
       schedulePersist();
-    } else if (nextUaStrikes >= uaLockoutThreshold) {
+    } else if (nextUaStrikes >= uaLockoutThreshold || nextUaTier > 0) {
       nextUaTier += 1;
       lockoutMs = lockoutDurationForTier(nextUaTier);
       ensureBanCapacity(uaBans, uaKey, now);

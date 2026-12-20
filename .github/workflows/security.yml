@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   trivy-fs:
-    name: Trivy Filesystem Scan (SARIF + CRITICAL Gate)
+    name: Trivy Filesystem Scan (SARIF + HIGH,CRITICAL Gate)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,7 +45,7 @@ jobs:
         with:
           sarif_file: "trivy-results.sarif"
 
-      - name: Enforce CRITICAL gate from single-pass SARIF
+      - name: Enforce HIGH,CRITICAL gate from single-pass SARIF
         shell: bash
         run: |
           set -euo pipefail
@@ -56,8 +56,8 @@ jobs:
               console.error("ERROR: Trivy SARIF report contains no runs (failing closed).");
               process.exit(1);
             }
-            const critMsgRe = /(?:^|\r?\n)Severity:[ \t]*CRITICAL\b/i;
-            const critical = [];
+            const sevMsgRe = /(?:^|\r?\n)Severity:[ \t]*(HIGH|CRITICAL)\b/i;
+            const blocked = [];
             for (const run of sarif.runs) {
               const rules = new Map();
               for (const r of run?.tool?.driver?.rules || []) {
@@ -66,7 +66,8 @@ jobs:
               for (const res of run?.results || []) {
                 const rid = String(res?.ruleId || "");
                 const msg = String(res?.message?.text || "");
-                const ruleProps = rules.get(rid)?.properties || {};
+                const rule = rules.get(rid);
+                const ruleProps = rule?.properties || {};
                 const resProps = res?.properties || {};
                 const tags = [
                   ...(Array.isArray(ruleProps.tags) ? ruleProps.tags : []),
@@ -74,18 +75,29 @@ jobs:
                 ].map((t) => String(t).toUpperCase());
                 const sevLabel = String(resProps.severity || ruleProps.severity || "").toUpperCase();
                 const score = resProps["security-severity"] ?? ruleProps["security-severity"] ?? "n/a";
-                if (tags.includes("CRITICAL") || sevLabel === "CRITICAL" || critMsgRe.test(msg)) {
+                const sevMatch = msg.match(sevMsgRe);
+                const msgSev = sevMatch ? sevMatch[1].toUpperCase() : "";
+                const sarifLevel = String(res?.level || rule?.defaultConfiguration?.level || "").toLowerCase();
+                const matchedSev =
+                  tags.includes("CRITICAL") || sevLabel === "CRITICAL" || msgSev === "CRITICAL"
+                    ? "CRITICAL"
+                    : tags.includes("HIGH") || sevLabel === "HIGH" || msgSev === "HIGH"
+                      ? "HIGH"
+                      : sarifLevel === "error"
+                        ? "HIGH/CRITICAL"
+                        : "";
+                if (matchedSev) {
                   const firstLine = (msg.split(/\r?\n/)[0] || "(no message)").trim();
-                  critical.push(`${rid} (cvss=${score}): ${firstLine}`);
+                  blocked.push(`[${matchedSev}] ${rid} (cvss=${score}): ${firstLine}`);
                 }
               }
             }
-            if (critical.length > 0) {
-              console.error("ERROR: Trivy found CRITICAL issue(s):");
-              for (const item of critical) console.error(`  - ${item}`);
+            if (blocked.length > 0) {
+              console.error("ERROR: Trivy found HIGH/CRITICAL issue(s):");
+              for (const item of blocked) console.error(`  - ${item}`);
               process.exit(1);
             }
-            console.log("Trivy single-pass CRITICAL gate passed (0 CRITICAL findings).");
+            console.log("Trivy single-pass HIGH,CRITICAL gate passed (0 HIGH/CRITICAL findings).");
           '
 
   gitleaks:
@@ -108,13 +120,14 @@ jobs:
           set -euo pipefail
           GITLEAKS_VERSION="8.30.1"
           GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-          mkdir -p /tmp/gitleaks
-          trap 'rm -rf /tmp/gitleaks' EXIT
+          GITLEAKS_DIR="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$GITLEAKS_DIR"
+          trap 'rm -rf "$GITLEAKS_DIR"' EXIT
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-            -o /tmp/gitleaks/gitleaks.tar.gz
-          printf '%s  /tmp/gitleaks/gitleaks.tar.gz\n' "$GITLEAKS_SHA256" | sha256sum -c -
-          tar -xzf /tmp/gitleaks/gitleaks.tar.gz -C /tmp/gitleaks gitleaks
-          GL="/tmp/gitleaks/gitleaks"
+            -o "$GITLEAKS_DIR/gitleaks.tar.gz"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "$GITLEAKS_DIR/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$GITLEAKS_DIR/gitleaks.tar.gz" -C "$GITLEAKS_DIR" gitleaks
+          GL="$GITLEAKS_DIR/gitleaks"
           "$GL" version
           "$GL" dir . --no-banner --redact
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] \
@@ -141,19 +154,27 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify zero runtime dependencies and zero Python files
+      - name: Verify zero dependencies (runtime, optional, peer, bundled) and zero Python files
         run: |
           set -euo pipefail
           node -e '
             const fs = require("node:fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const runtimeDeps = Object.keys(pkg.dependencies || {});
-            const optionalDeps = Object.keys(pkg.optionalDependencies || {});
-            if (runtimeDeps.length > 0 || optionalDeps.length > 0) {
-              console.error("ERROR: ProxySnare must have zero runtime dependencies:", { runtimeDeps, optionalDeps });
-              process.exit(1);
+            for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+              const val = pkg[field];
+              if (val !== undefined && (val === null || typeof val !== "object" || Array.isArray(val) || Object.keys(val).length > 0)) {
+                console.error(`ERROR: ProxySnare must have zero ${field}:`, val);
+                process.exit(1);
+              }
             }
-            console.log("Verified zero runtime dependencies in package.json (version " + pkg.version + ")");
+            for (const field of ["bundledDependencies", "bundleDependencies"]) {
+              const val = pkg[field];
+              if (val !== undefined && val !== false && !(Array.isArray(val) && val.length === 0)) {
+                console.error(`ERROR: ProxySnare must have zero ${field}:`, val);
+                process.exit(1);
+              }
+            }
+            console.log("Verified zero dependencies, optionalDependencies, peerDependencies, bundledDependencies, and bundleDependencies in package.json (version " + pkg.version + ")");
           '
           py_files="$(find . -path './.git' -prune -o -name '*.py' -print)"
           if [ -n "$py_files" ]; then
@@ -179,8 +200,7 @@ jobs:
               p === "README.md" ||
               p.startsWith("src/") ||
               p.startsWith("bin/") ||
-              p.startsWith("docs/") ||
-              p.startsWith("assets/");
+              p.startsWith("docs/");
             const forbidden = new Set([
               "Dockerfile",
               ".dockerignore",
@@ -204,19 +224,3 @@ jobs:
             }
             console.log("Verified clean npm tarball (" + data[0].files.length + " files)");
           '
-
-      - name: Run npm audit --omit=dev
-        run: |
-          set -euo pipefail
-          if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
-            npm audit --omit=dev
-          else
-            audit_dir="$(mktemp -d)"
-            trap 'rm -rf "$audit_dir"' EXIT
-            cp package.json "$audit_dir/package.json"
-            (
-              cd "$audit_dir"
-              npm install --package-lock-only --ignore-scripts --omit=dev
-              npm audit --omit=dev
-            )
-          fi

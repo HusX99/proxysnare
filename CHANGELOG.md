@@ -3,6 +3,21 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.3.1] - 2026-12-20
+
+### Fixed
+- **Repeat-Offender Rate-Limit Hardening (`src/rate-limit.js`):** Backported `uaTier` PoW retention (`effLevel = Math.max(uaStrikes, uaTier, ipTier)` preventing PoW downgrade on soft UA strikes), UA strike/trial reset on IP-ban escalation, and immediate repeat-UA lockout escalation (`|| nextUaTier > 0`), with focused regression tests in `test/rate-limit.test.js`.
+- **Deterministic Concurrency Tests:** Replaced flaky `25ms` fixed `setTimeout` waits in concurrent store/fetch tests with promise-based waiters.
+
+### Added
+- **Real Headless Browser CI Smoke Test (`test/browser-smoke.mjs`):** Added a dedicated Chromium smoke job in `.github/workflows/ci.yml` verifying `/__proxysnare/guard.js` loads with `sha384` SRI and zero unexpected JS/CSP errors and blocks automated Playwright (`403` on `/__proxysnare/boot`, `/__proxysnare/handshake`, and `/api/transfer`).
+- **Node ESM Runtime & Scoped Coverage Gates:** Added runtime `node --input-type=module` verification across root and all 8 subpath exports plus scoped `src/**/*.js` built-in coverage enforcement (`npm run coverage`, `>= 88%` lines).
+
+### Changed
+- **65% Smaller npm Tarball:** Excluded `assets/` from `package.json` `"files"` (switching `README.md` hero/architecture URLs to absolute GitHub raw links) and tightened tarball allowlists across CI, Security, and Release workflows.
+- **Parallel Modular Test Suite:** Split the 33.3k-line `test/proxysnare.test.js` monolith into `test/helpers.js` + 11 domain-focused parallel test files (`~3.4–3.8x` faster `npm test` and `npm run coverage`).
+- **Hardened Supply-Chain CI (`.github/workflows/security.yml`):** Upgraded single-pass Trivy SARIF gating to `HIGH,CRITICAL` (with `level === "error"` fallback), replaced temp-lockfile `npm audit` with strict zero-dependency assertions (`bundledDependencies`/`bundleDependencies` included), and isolated Gitleaks extraction inside `$RUNNER_TEMP`.
+
 ## [2.3.0] - 2026-12-13
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "proxysnare",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (ECDSA-authenticated PS_ECDH_V2, SRI + guardHash integrity, PS2 signed context, adjustable security presets, and unified VeilBreak shield)",
   "main": "src/index.js",
   "types": "src/index.d.ts",
@@ -47,7 +47,6 @@
     "src/",
     "bin/",
     "docs/",
-    "assets/",
     "LICENSE",
     "README.md"
   ],
@@ -63,7 +62,8 @@
     "url": "https://github.com/HusX99/proxysnare/issues"
   },
   "scripts": {
-    "test": "node --test test/proxysnare.test.js test/fuzz-invariants.test.js test/ci-contracts.test.js",
+    "test": "node --test test/presets.test.js test/detector.test.js test/middleware.test.js test/browser-guard.test.js test/browser-guard-hardening.test.js test/browser-guard-dom.test.js test/middleware-store.test.js test/middleware-store-concurrency.test.js test/polymorphic.test.js test/rate-limit.test.js test/unified-and-cli.test.js test/fuzz-invariants.test.js test/ci-contracts.test.js",
+    "coverage": "node -e \"const [M,m]=process.versions.node.split('.').map(Number);if(M<22||(M===22&&m<8)){console.error('npm run coverage requires Node.js >=22.8.0 (found '+process.version+')');process.exit(1)}\" && node --test --experimental-test-coverage --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=88 test/presets.test.js test/detector.test.js test/middleware.test.js test/browser-guard.test.js test/browser-guard-hardening.test.js test/browser-guard-dom.test.js test/middleware-store.test.js test/middleware-store-concurrency.test.js test/polymorphic.test.js test/rate-limit.test.js test/unified-and-cli.test.js test/fuzz-invariants.test.js test/ci-contracts.test.js",
     "demo": "node bin/proxysnare.js demo",
     "bench": "node benchmarks/run_unbiased_benchmark.js",
     "build:release": "node scripts/build-release.js"
