@@ -3,6 +3,11 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.3.4] - 2026-12-20
+
+### Fixed
+- **Linux Wayland & Prerender/Background-Tab Viewport Zero-FP (`src/polymorphic.js`):** Guarded `impossibleInner` (`iw > ow * 4 + 64`) on positive outer window dimensions so Chromium Ozone/Wayland and unfocused desktop tabs reporting `outerWidth/outerHeight === 0` with valid positive `innerWidth/innerHeight` no longer false-positive as `VIEWPORT_GEOMETRY_ANOMALY`, and downgraded transient `0x0` background/prerendered inner viewports to a deferred soft strike on non-`fortress` profiles while keeping negative dimensions, impossible positive-outer zoom ratios, `VIEWPORT_HEADLESS_ZERO_CHROME`, and `fortress` zero-inner checks hard-blocked.
+
 ## [2.3.3] - 2026-12-20
 
 ### Fixed

@@ -786,18 +786,20 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     const [ow, oh, iw, ih, sw, sh, , , mtp, fs] = gm.map(Number);
     const mobileGeom = isMobile || mtp > 1;
     if (!mobileGeom && !fs && sw >= 600 && sh >= 400) {
-      // Multi-monitor, fractional-DPI (125%/150%), and zoomed-out desktop pages (Chrome min 25% zoom
-      // scales CSS innerWidth/Height up to 4x outerWidth/Height) are legitimate. Only flag physically
-      // impossible viewport bounds that cannot occur under any real zoom or monitor layout.
-      const nonPositive = ow <= 0 || oh <= 0 || iw <= 0 || ih <= 0;
-      const impossibleInner = iw > ow * 4 + 64 || ih > oh * 4 + 64;
+      // Multi-monitor, fractional-DPI (125%/150%), zoomed-out desktop pages (Chrome min 25% zoom
+      // scales CSS innerWidth/Height up to 4x outerWidth/Height), and Chromium Linux Wayland /
+      // unfocused tabs (where outerWidth/outerHeight can legitimately report 0 while innerWidth/Height
+      // are valid) are legitimate. Guard impossibleInner with positive outer bounds so ow===0 never FPs.
+      const neg = ow < 0 || oh < 0 || iw < 0 || ih < 0;
+      const zeroInner = iw === 0 || ih === 0;
+      const impossibleInner = (ow > 0 && iw > ow * 4 + 64) || (oh > 0 && ih > oh * 4 + 64);
       const extremeOuter = ow > sw * 3 + 128 || oh > sh * 3 + 128;
-      if (!isFirefox && (nonPositive || impossibleInner || extremeOuter || (sw === iw && sh === ih && oh > ih))) {
+      if (!isFirefox && (neg || zeroInner || impossibleInner || extremeOuter || (sw === iw && sh === ih && oh > ih))) {
         const geomVerdict = {
           ok: false,
           score: 10,
           flags: 4096,
-          hard: nonPositive || impossibleInner,
+          hard: neg || impossibleInner || (zeroInner && profile.level === "fortress"),
           reason: "VIEWPORT_GEOMETRY_ANOMALY",
         };
         if (geomVerdict.hard) return geomVerdict;

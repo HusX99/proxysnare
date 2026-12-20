@@ -490,6 +490,34 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(headlessZeroRes.hard, true);
   assert.equal(headlessZeroRes.reason, "VIEWPORT_HEADLESS_ZERO_CHROME");
 
+  // Chromium Linux Wayland outerWidth/outerHeight === 0 with valid innerWidth/innerHeight MUST pass 0-FP
+  const waylandZeroOuter = makeCleanRaw();
+  waylandZeroOuter.m.gm = [0, 0, 1920, 960, 1920, 1080, 1, 1, 0, 0];
+  assert.equal(
+    evaluateBlindTelemetry(waylandZeroOuter, ticket, { ua: CHROME_UA }, profHard).ok,
+    true,
+    "Chromium Wayland outerWidth/outerHeight===0 with valid inner bounds MUST pass 0-FP",
+  );
+
+  // Background/prerendered 0x0 inner viewport defers as soft retry on hardened, stays hard on fortress
+  const bgZeroInner = makeCleanRaw();
+  bgZeroInner.m.gm = [0, 0, 0, 0, 1920, 1080, 1, 1, 0, 0];
+  const bgZeroRes = evaluateBlindTelemetry(bgZeroInner, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(bgZeroRes.ok, false);
+  assert.equal(bgZeroRes.hard, false, "Transient 0x0 background/prerender viewport MUST soft-fail on hardened");
+  assert.equal(bgZeroRes.reason, "VIEWPORT_GEOMETRY_ANOMALY");
+  const bgZeroFort = evaluateBlindTelemetry(bgZeroInner, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
+  assert.equal(bgZeroFort.ok, false);
+  assert.equal(bgZeroFort.hard, true);
+
+  // Negative viewport dimensions MUST still fail hard
+  const negGeom = makeCleanRaw();
+  negGeom.m.gm = [-1, 720, 1280, 640, 1920, 1080, 1, 1, 0, 0];
+  const negGeomRes = evaluateBlindTelemetry(negGeom, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(negGeomRes.ok, false);
+  assert.equal(negGeomRes.hard, true);
+  assert.equal(negGeomRes.reason, "VIEWPORT_GEOMETRY_ANOMALY");
+
   // C) Windows ANGLE HLSL first-run shader compile Worker gap (~291ms) MUST pass in hardened,
   //    mild spike (700ms with clean drift) is soft-blocked, while huge stall (>1100ms) stays HARD-BLOCKED!
   const winAngle = makeCleanRaw();
