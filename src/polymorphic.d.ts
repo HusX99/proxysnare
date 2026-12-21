@@ -69,7 +69,10 @@ export interface BlindTelemetryVerdict {
   score: number;
   flags: number;
   hard: boolean;
+  tier: 0 | 1 | 2;
   reason: string;
+  /** Non-empty on Tier-2 verdicts; callers must enforce `TrialRateLimiter.recordAdvisory()` when `ok && advisories.length > 0` and deny if `!allowed`. */
+  advisories: readonly string[];
 }
 
 export function parseHardnessOverridesFromEnv(env?: Record<string, string | undefined>): HardnessProfile;
@@ -91,6 +94,7 @@ export function verifyWebglGpuCoherence(params?: {
   glMs?: number;
   workerGpuMs?: number;
   cpuRatio?: number;
+  hasCpuRatio?: boolean;
   glPx?: number[] | null;
   glPx2?: number[] | null;
   expectedPx?: number[];
@@ -103,7 +107,7 @@ export function verifyWebglGpuCoherence(params?: {
   gpuCpuContentionRatio?: number;
   maxTimingSkewMs?: number;
   isMobile?: boolean;
-}): { ok: boolean; reason?: string };
+}): { ok: boolean; reason?: string; mild?: boolean };
 export function evaluateBlindTelemetry(
   raw: unknown,
   ticket: PolymorphicTicket & { expectedSvgLen: number },

@@ -382,3 +382,153 @@ test("3. Repeat UA offender escalates immediately to next lockout tier on single
   // Peer UA on same NAT IP stays unaffected
   assert.equal(rl.check({ ip, userAgent: uaPeer, now: tAfter2 + 100 }).allowed, true);
 });
+
+test("4. Tier-2 advisory budget: per-UA cap, per-IP UA-rotation cap, non-reset on clean success, sliding window & fortress zero-tolerance", () => {
+  const rl = createTrialRateLimiter({
+    hardness: "hardened",
+    windowMs: 60 * 60_000,
+    advisoryWindowMs: 15 * 60_000,
+    maxAdvisoriesPerUa: 2,
+    maxAdvisoriesPerIp: 6,
+    uaLockoutThreshold: 2,
+    ipHardThreshold: 2,
+    maxTrialsPerWindow: 4,
+    lockoutScheduleMs: [60_000, 300_000],
+  });
+  const t0 = 5_000_000;
+  const ip = "198.51.100.88";
+  const ua = "Mozilla/5.0 Human/1.0";
+
+  // 1st and 2nd advisories pass with PoW step-up (+2 bits)
+  const r1 = rl.recordAdvisory({ ip, userAgent: ua, reason: "MILD_DRIFT", now: t0 });
+  assert.equal(r1.allowed, true);
+  assert.equal(r1.uaAdvisories, 1);
+  const c1 = rl.check({ ip, userAgent: ua, now: t0 + 1_000 });
+  assert.equal(c1.allowed, true);
+  assert.equal(c1.uaAdvisories, 1);
+  assert.equal(c1.extraPowBits, 2);
+
+  const r2 = rl.recordAdvisory({ ip, userAgent: ua, reason: "MILD_GAP", now: t0 + 2_000 });
+  assert.equal(r2.allowed, true);
+  assert.equal(r2.uaAdvisories, 2);
+
+  // Clean recordSuccess MUST NOT reset advisories (closes alternating clean/advisory farming!)
+  assert.equal(rl.recordSuccess({ ip, userAgent: ua, now: t0 + 3_000 }), true);
+  assert.equal(rl.check({ ip, userAgent: ua, now: t0 + 4_000 }).uaAdvisories, 2);
+
+  // 3rd advisory exceeds budget -> denied + soft strike #1; 4th -> UA lockout!
+  const r3 = rl.recordAdvisory({ ip, userAgent: ua, reason: "MILD_DRIFT", now: t0 + 5_000 });
+  assert.equal(r3.allowed, false);
+  assert.equal(r3.exceeded, true);
+  assert.equal(r3.blocked, false);
+  assert.equal(rl.check({ ip, userAgent: ua, now: t0 + 6_000 }).uaStrikes, 1);
+
+  const r4 = rl.recordAdvisory({ ip, userAgent: ua, reason: "MILD_DRIFT", now: t0 + 7_000 });
+  assert.equal(r4.allowed, false);
+  assert.equal(r4.blocked, true);
+  assert.equal(r4.scope, "ua");
+
+  // While banned, recordAdvisory fails closed without re-counting
+  const rBanned = rl.recordAdvisory({ ip, userAgent: ua, reason: "MILD_DRIFT", now: t0 + 8_000 });
+  assert.equal(rBanned.allowed, false);
+  assert.equal(rBanned.blocked, true);
+  assert.equal(rBanned.scope, "ua");
+
+  // After UA lockout expires, repeat offender (uaTier > 0) gets ZERO advisory allowance
+  const rPostBan = rl.recordAdvisory({ ip, userAgent: ua, reason: "MILD_DRIFT", now: t0 + 70_000 });
+  assert.equal(rPostBan.allowed, false);
+  assert.equal(rPostBan.exceeded, true);
+  assert.equal(rPostBan.blocked, true);
+
+  // UA rotation from a single IP cannot farm unlimited advisories (capped at maxAdvisoriesPerIp = 6)
+  const ipRot = "198.51.100.89";
+  for (let i = 0; i < 3; i++) {
+    const rotUa = `Mozilla/5.0 Rot/${i}`;
+    assert.equal(rl.recordAdvisory({ ip: ipRot, userAgent: rotUa, reason: "ZERO_INNER", now: t0 + i * 100 }).allowed, true);
+    assert.equal(rl.recordAdvisory({ ip: ipRot, userAgent: rotUa, reason: "ZERO_INNER", now: t0 + i * 100 + 10 }).allowed, true);
+  }
+  // 7th advisory from 4th fresh UA on the same IP MUST exceed per-IP budget!
+  const rot7 = rl.recordAdvisory({ ip: ipRot, userAgent: "Mozilla/5.0 Rot/3", reason: "ZERO_INNER", now: t0 + 500 });
+  assert.equal(rot7.allowed, false);
+  assert.equal(rot7.exceeded, true);
+
+  // Sliding expiry: after advisoryWindowMs elapses without new advisories, clean user resets naturally
+  const ipExp = "198.51.100.90";
+  assert.equal(rl.recordAdvisory({ ip: ipExp, userAgent: ua, reason: "MILD_DRIFT", now: t0 }).allowed, true);
+  assert.equal(rl.check({ ip: ipExp, userAgent: ua, now: t0 + 16 * 60_000 }).uaAdvisories, 0);
+  assert.equal(rl.check({ ip: ipExp, userAgent: ua, now: t0 + 16 * 60_000 }).extraPowBits, 0);
+
+  // Fortress profile grants ZERO advisory passes
+  const rlFort = createTrialRateLimiter({ hardness: "fortress" });
+  assert.equal(rlFort.maxAdvisoriesPerUa, 0);
+  assert.equal(rlFort.maxAdvisoriesPerIp, 0);
+  const f1 = rlFort.recordAdvisory({ ip: "198.51.100.91", userAgent: ua, reason: "MILD_DRIFT", now: t0 });
+  assert.equal(f1.allowed, false);
+  assert.equal(f1.exceeded, true);
+  assert.equal(f1.blocked, true);
+
+  // Active IP hard strike tightens per-IP advisory cap to 2, and ipAdvisories>=2 steps up PoW for fresh UAs
+  const rlTight = createTrialRateLimiter({
+    hardness: "hardened",
+    ipHardThreshold: 2,
+    maxAdvisoriesPerUa: 2,
+    maxAdvisoriesPerIp: 6,
+  });
+  rlTight.recordFailure({ ip: "198.51.100.92", userAgent: "UA-BOT", hard: true, reason: "TIER1", now: t0 });
+  assert.equal(rlTight.recordAdvisory({ ip: "198.51.100.92", userAgent: "UA-A", reason: "GAP", now: t0 + 10 }).allowed, true);
+  assert.equal(rlTight.recordAdvisory({ ip: "198.51.100.92", userAgent: "UA-B", reason: "GAP", now: t0 + 20 }).allowed, true);
+  assert.ok(rlTight.check({ ip: "198.51.100.92", userAgent: "UA-C", now: t0 + 30 }).extraPowBits >= 2);
+  const tight3 = rlTight.recordAdvisory({ ip: "198.51.100.92", userAgent: "UA-C", reason: "GAP", now: t0 + 40 });
+  assert.equal(tight3.allowed, false);
+  assert.equal(tight3.exceeded, true);
+
+  // NaN / Infinity / negative timestamps fail closed WITHOUT deleting active bans
+  const rlTs = createTrialRateLimiter({ hardness: "hardened", lockoutScheduleMs: [60_000] });
+  rlTs.ban({ ip: "198.51.100.93", ttlMs: 60_000, now: t0 });
+  assert.equal(rlTs.check({ ip: "198.51.100.93", now: Number.NaN }).blocked, true);
+  assert.equal(rlTs.check({ ip: "198.51.100.93", now: Number.POSITIVE_INFINITY }).blocked, true);
+  assert.equal(rlTs.check({ ip: "198.51.100.93", now: -100 }).blocked, true);
+  assert.equal(rlTs.recordAdvisory({ ip: "198.51.100.93", now: Number.NaN }).allowed, false);
+  // Active ban MUST still be intact after invalid-timestamp probes!
+  assert.equal(rlTs.check({ ip: "198.51.100.93", now: t0 + 1_000 }).blocked, true);
+  assert.equal(rlTs.check({ ip: "198.51.100.93", now: t0 + 1_000 }).scope, "ip");
+
+  // Blank strings / booleans / null options never coerce to 0 (fortress/disable-PoW trap),
+  // and valid advisoryWindowMs values clamp cleanly to [1000, windowMs].
+  const rlBlank = createTrialRateLimiter({
+    hardness: "hardened",
+    windowMs: 3_600_000,
+    maxAdvisoriesPerUa: "",
+    maxAdvisoriesPerIp: "   ",
+    advisoryWindowMs: 500,
+    powStepBits: false,
+  });
+  assert.equal(rlBlank.maxAdvisoriesPerUa, 2);
+  assert.equal(rlBlank.maxAdvisoriesPerIp, 6);
+  assert.equal(rlBlank.advisoryWindowMs, 1_000);
+  const rlAdvCap = createTrialRateLimiter({ windowMs: 60_000, advisoryWindowMs: 999_999 });
+  assert.equal(rlAdvCap.advisoryWindowMs, 60_000);
+  const rlAdvInvalid = createTrialRateLimiter({ windowMs: 3_600_000, advisoryWindowMs: "" });
+  assert.equal(rlAdvInvalid.advisoryWindowMs, 900_000);
+  const rlNull = createTrialRateLimiter(null);
+  assert.equal(rlNull.check(null).allowed, true);
+  assert.equal(rlNull.recordAdvisory(null).allowed, true);
+
+  // Tier-preserving eviction: advisory churn at capacity MUST NOT evict tier>0 repeat offenders!
+  const rlCap = createTrialRateLimiter({
+    hardness: "hardened",
+    maxEntries: 64,
+    ipHardThreshold: 1,
+    lockoutScheduleMs: [1_000, 60_000],
+  });
+  rlCap.recordFailure({ ip: "198.51.100.200", userAgent: ua, hard: true, reason: "REPEAT", now: t0 });
+  assert.equal(rlCap.check({ ip: "198.51.100.200", userAgent: ua, now: t0 + 2_000 }).tier, 1);
+  for (let i = 1; i <= 80; i++) {
+    rlCap.recordAdvisory({ ip: `198.51.101.${i}`, userAgent: ua, reason: "CHURN", now: t0 + 2_000 + i });
+  }
+  assert.equal(
+    rlCap.check({ ip: "198.51.100.200", userAgent: ua, now: t0 + 3_000 }).tier,
+    1,
+    "Advisory churn at maxEntries MUST NOT evict tier>0 repeat-offender ipState memory!",
+  );
+});

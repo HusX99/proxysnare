@@ -72,6 +72,10 @@ export interface TrialRateLimiterOptions {
   persistDebounceMs?: number;
   powStepBits?: number;
   maxPowBits?: number;
+  maxAdvisoriesPerUa?: number;
+  maxAdvisoriesPerIp?: number;
+  /** Sliding Tier-2 advisory budget window in ms (clamped to `[1000, windowMs]`). */
+  advisoryWindowMs?: number;
   maxEntries?: number;
   onLockout?: ((event: TrialLockoutEvent) => void) | null;
 }
@@ -85,9 +89,23 @@ export interface TrialCheckResult {
   tier: number;
   reason: string;
   uaStrikes: number;
+  uaAdvisories: number;
   ipStrikes: number;
+  ipAdvisories: number;
   extraPowBits: number;
   tarpitMs: number;
+}
+
+export interface TrialAdvisoryResult {
+  allowed: boolean;
+  exceeded: boolean;
+  blocked: boolean;
+  scope: "none" | "ua" | "ip" | "subnet";
+  /** Current (or attempted, when `exceeded` is true) per-UA advisory count in the active window. */
+  uaAdvisories: number;
+  /** Current (or attempted, when `exceeded` is true) per-IP advisory count in the active window. */
+  ipAdvisories: number;
+  failure?: TrialFailureResult;
 }
 
 export interface TrialFailureResult {
@@ -109,6 +127,7 @@ export interface TrialRateLimiterStats {
   trackedIps: number;
   totalFailures: number;
   totalProbes: number;
+  totalAdvisories: number;
   totalLockouts: number;
 }
 
@@ -121,6 +140,9 @@ export interface TrialRateLimiter {
   readonly ipHardThreshold: number;
   readonly maxTrialsPerWindow: number;
   readonly subnetHardThreshold: number;
+  readonly maxAdvisoriesPerUa: number;
+  readonly maxAdvisoriesPerIp: number;
+  readonly advisoryWindowMs: number;
   readonly tarpitMs: number;
   readonly lockoutScheduleMs: readonly number[];
   readonly persistPath: string;
@@ -134,6 +156,7 @@ export interface TrialRateLimiter {
     reason?: string;
     now?: number;
   }): TrialFailureResult;
+  recordAdvisory(opts?: { ip?: string; userAgent?: string; reason?: string; now?: number }): TrialAdvisoryResult;
   recordProbe(opts?: { ip?: string; userAgent?: string; path?: string; reason?: string; hard?: boolean; now?: number }): TrialFailureResult;
   recordSuccess(opts?: { ip?: string; userAgent?: string; now?: number }): boolean;
   ban(opts?: { ip?: string; userAgent?: string; subnet?: string; ttlMs?: number; reason?: string; now?: number }): {

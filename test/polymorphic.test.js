@@ -27,6 +27,7 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
     createPolymorphicTicketStore,
     xorEncodeJson,
     decryptTelemetryBlob,
+    verifyWebglGpuCoherence,
     evaluateBlindTelemetry,
   } = require("../src/index.js");
 
@@ -179,7 +180,7 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
       mt: 45,
       dt: 47,
       nt: [1, 1, 0],
-      if: [1, 1, 0, 0, 0, 0],
+      if: [1, 1, 0, 0, 0, 0, 0],
       wd: 0,
       au: 0,
       cp: [0, 0],
@@ -204,6 +205,8 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   const profHard = resolveHardnessProfile("hardened");
   const okRes = evaluateBlindTelemetry(dec, ticket, { ua: CHROME_UA }, profHard);
   assert.equal(okRes.ok, true, `Clean real Chrome telemetry MUST pass: ${okRes.reason}`);
+  assert.equal(okRes.tier, 0);
+  assert.deepEqual(okRes.advisories, []);
 
   // iOS Safari Private Browsing tolerance (small +/-2 Canvas2D noise + empty Audio, valid WebGL + DOM + touch)
   const iosUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -259,33 +262,100 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
     "Normal desktop IPC jitter (<=500ms) MUST pass 0-FP on hardened",
   );
 
-  // Mild transient IPC drift (> 500ms, <= 2x limit) with coherent main clocks -> deferred soft retry (no instant lockout)
+  // Mild transient IPC drift (> 500ms, <= 2x limit) with coherent main clocks -> isolated Tier-2 advisory pass (zero 403!)
   const mildDrift = makeCleanRaw();
   mildDrift.w.wt = 638;
   mildDrift.m.mt = 117;
   mildDrift.m.dt = 117;
   const rMildDrift = evaluateBlindTelemetry(mildDrift, ticket, { ua: CHROME_UA }, profHard);
-  assert.equal(rMildDrift.ok, false);
-  assert.equal(rMildDrift.hard, false, "Mild coherent IPC jitter MUST soft-fail on hardened");
-  assert.ok(rMildDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
+  assert.equal(rMildDrift.ok, true, "Isolated mild coherent IPC jitter MUST pass as Tier-2 advisory on hardened");
+  assert.equal(rMildDrift.hard, false);
+  assert.equal(rMildDrift.tier, 2);
+  assert.equal(rMildDrift.reason, "OK_ADVISORY");
+  assert.equal(Object.isFrozen(rMildDrift.advisories), true);
+  assert.equal(rMildDrift.advisories.length, 1);
+  assert.ok(rMildDrift.advisories[0].startsWith("DEBUGGER_WORKER_DRIFT"));
 
-  // End-to-end check with hardened trial rate limiter: 1 soft drift allows a clean retry, 2nd soft strike locks out UA
+  // Coherent mild burst overrun (1100..2200ms) with clean drift & clocks -> isolated Tier-2 advisory pass;
+  // combined with mild worker gap (typical CDP breakpoint) -> corroborated Tier-2 soft denial!
+  const mildBurst = makeCleanRaw();
+  mildBurst.w.wt = 1400;
+  mildBurst.m.mt = 1380;
+  mildBurst.m.dt = 1385;
+  mildBurst.w.wm = 400;
+  const rMildBurst = evaluateBlindTelemetry(mildBurst, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rMildBurst.ok, true);
+  assert.equal(rMildBurst.tier, 2);
+  assert.equal(rMildBurst.advisories.length, 1);
+  assert.ok(rMildBurst.advisories[0].startsWith("DEBUGGER_BURST_TOO_SLOW"));
+
+  const burstPlusGap = JSON.parse(JSON.stringify(mildBurst));
+  burstPlusGap.w.wm = 700;
+  const rBurstGap = evaluateBlindTelemetry(burstPlusGap, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rBurstGap.ok, false, "Corroborated mild burst + mild worker gap MUST deny softly");
+  assert.equal(rBurstGap.hard, false);
+  assert.equal(rBurstGap.tier, 2);
+  assert.equal(rBurstGap.advisories.length, 2);
+  assert.ok(rBurstGap.reason.includes("+"));
+  assert.equal(Object.isFrozen(rBurstGap.advisories), true);
+
+  // Asymmetric burst overrun (mt=1580 while wt=1090) MUST hard-fail Tier-1!
+  const asymBurst = makeCleanRaw();
+  asymBurst.w.wt = 1090;
+  asymBurst.m.mt = 1580;
+  asymBurst.m.dt = 1580;
+  const rAsymBurst = evaluateBlindTelemetry(asymBurst, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rAsymBurst.ok, false);
+  assert.equal(rAsymBurst.hard, true);
+  assert.equal(rAsymBurst.tier, 1);
+
+  // Omitted m.dt on relaxed/standard MUST NOT unlock Tier-2 timing leniency (clocksAgree requires finite dt)
+  const noDtBurst = makeCleanRaw();
+  noDtBurst.w.wt = 2500;
+  noDtBurst.m.mt = 2490;
+  delete noDtBurst.m.dt;
+  const rNoDt = evaluateBlindTelemetry(noDtBurst, ticket, { ua: CHROME_UA }, resolveHardnessProfile("standard"));
+  assert.equal(rNoDt.ok, false);
+  assert.equal(rNoDt.hard, true);
+  assert.equal(rNoDt.tier, 1);
+
+  // End-to-end check with hardened trial rate limiter:
+  // - 2 isolated Tier-2 advisory passes succeed with PoW step-up;
+  // - 3rd advisory exceeds budget -> denied + soft strike #1;
+  // - 4th advisory -> denied + soft strike #2 -> UA lockout!
   const rlSoft = createTrialRateLimiter({ hardness: "hardened" });
   const nowSoft = Date.now();
-  const s1 = rlSoft.recordFailure({ ip: "198.51.100.77", userAgent: CHROME_UA, hard: rMildDrift.hard, reason: rMildDrift.reason, now: nowSoft });
-  assert.equal(s1.blocked, false, "Single mild drift soft strike MUST NOT trigger instant 15m UA lockout in hardened");
-  assert.equal(rlSoft.check({ ip: "198.51.100.77", userAgent: CHROME_UA, now: nowSoft + 1_000 }).allowed, true);
-  const s2 = rlSoft.recordFailure({ ip: "198.51.100.77", userAgent: CHROME_UA, hard: rMildDrift.hard, reason: rMildDrift.reason, now: nowSoft + 2_000 });
-  assert.equal(s2.blocked, true, "Repeated soft drift strike MUST lock out UA in hardened");
-  assert.equal(s2.scope, "ua");
+  const a1 = rlSoft.recordAdvisory({ ip: "198.51.100.77", userAgent: CHROME_UA, reason: rMildDrift.advisories[0], now: nowSoft });
+  assert.equal(a1.allowed, true);
+  assert.equal(a1.exceeded, false);
+  assert.equal(rlSoft.check({ ip: "198.51.100.77", userAgent: CHROME_UA, now: nowSoft + 500 }).extraPowBits, 2);
+  const a2 = rlSoft.recordAdvisory({ ip: "198.51.100.77", userAgent: CHROME_UA, reason: rMildDrift.advisories[0], now: nowSoft + 1_000 });
+  assert.equal(a2.allowed, true);
+  const a3 = rlSoft.recordAdvisory({ ip: "198.51.100.77", userAgent: CHROME_UA, reason: rMildDrift.advisories[0], now: nowSoft + 2_000 });
+  assert.equal(a3.allowed, false, "3rd advisory in window MUST exceed budget and convert to soft strike");
+  assert.equal(a3.exceeded, true);
+  assert.equal(a3.blocked, false, "1st soft strike from budget exhaustion MUST NOT instant-lockout UA");
+  const a4 = rlSoft.recordAdvisory({ ip: "198.51.100.77", userAgent: CHROME_UA, reason: rMildDrift.advisories[0], now: nowSoft + 3_000 });
+  assert.equal(a4.allowed, false);
+  assert.equal(a4.blocked, true, "Repeated advisory abuse MUST escalate to UA lockout");
+  assert.equal(a4.scope, "ua");
 
-  // Mild drift MUST NEVER mask a hard bot signal evaluated later
+  // Mild drift MUST NEVER mask a Tier-1 hard bot signal evaluated later (WebDriver / net hook / SwiftShader)
   const mildDriftPlusWd = JSON.parse(JSON.stringify(mildDrift));
   mildDriftPlusWd.m.wd = 1;
   const rMildWd = evaluateBlindTelemetry(mildDriftPlusWd, ticket, { ua: CHROME_UA }, profHard);
   assert.equal(rMildWd.ok, false);
   assert.equal(rMildWd.hard, true);
+  assert.equal(rMildWd.tier, 1);
   assert.equal(rMildWd.reason, "WEBDRIVER_ACTIVE");
+
+  const netHookDesk = makeCleanRaw();
+  netHookDesk.m.if = [1, 1, 0, 0, 0, 0, 1];
+  const rNetHook = evaluateBlindTelemetry(netHookDesk, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rNetHook.ok, false);
+  assert.equal(rNetHook.hard, true);
+  assert.equal(rNetHook.tier, 1);
+  assert.equal(rNetHook.reason, "IFRAME_REALM_HOOK");
 
   // Fortress profile STILL hard-blocks mild drift even when wt <= fortress maxAuditBurstMs (550ms)
   const fortDrift = makeCleanRaw();
@@ -295,6 +365,7 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   const rFortDrift = evaluateBlindTelemetry(fortDrift, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
   assert.equal(rFortDrift.ok, false);
   assert.equal(rFortDrift.hard, true);
+  assert.equal(rFortDrift.tier, 1);
   assert.ok(rFortDrift.reason.startsWith("DEBUGGER_WORKER_DRIFT"));
 
   // Attack C: SwiftShader disguised by rewriting main-thread wr while Worker OffscreenCanvas reports SwiftShader
@@ -315,6 +386,104 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(rCont.ok, false);
   assert.equal(rCont.hard, true);
   assert.ok(rCont.reason.startsWith("WEBGL_SW_CPU_CONTENTION"));
+
+  // Attack D2: SwiftShader spoofing RTX 4090 with CPU contention MUST stay Tier-1 WEBGL_SW_CPU_CONTENTION!
+  const atkRtxSw = makeCleanRaw();
+  atkRtxSw.m.gl[2] = "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 4090/PCIe/SSE2, OpenGL 4.5)";
+  atkRtxSw.w.wr = atkRtxSw.m.gl[2];
+  atkRtxSw.m.gl[4] = 180;
+  atkRtxSw.w.wg = 182;
+  atkRtxSw.w.wp = 8000;
+  atkRtxSw.w.wl = 5600; // ratio 0.70 < 0.86
+  const rRtxSw = evaluateBlindTelemetry(atkRtxSw, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rRtxSw.ok, false);
+  assert.equal(rRtxSw.hard, true);
+  assert.equal(rRtxSw.tier, 1);
+  assert.ok(rRtxSw.reason.startsWith("WEBGL_SW_CPU_CONTENTION"));
+
+  // Real RTX cold-clock timing spike (180ms) with NO CPU contention (ratio 0.96) -> isolated Tier-2 advisory on hardened, hard on fortress
+  const rtxCold = JSON.parse(JSON.stringify(atkRtxSw));
+  rtxCold.w.wl = 7680; // ratio 0.96 >= 0.86
+  const rRtxCold = evaluateBlindTelemetry(rtxCold, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rRtxCold.ok, true);
+  assert.equal(rRtxCold.tier, 2);
+  assert.equal(rRtxCold.advisories.length, 1);
+  assert.ok(rRtxCold.advisories[0].startsWith("WEBGL_GPU_TIMING_LIE"));
+  const rRtxColdFort = evaluateBlindTelemetry(rtxCold, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
+  assert.equal(rRtxColdFort.ok, false);
+  assert.equal(rRtxColdFort.hard, true);
+
+  // Extreme RTX timing lie (>260ms) stays Tier-1 hard even without CPU contention
+  const rtxExtreme = JSON.parse(JSON.stringify(rtxCold));
+  rtxExtreme.m.gl[4] = 300;
+  rtxExtreme.w.wg = 302;
+  const rRtxExt = evaluateBlindTelemetry(rtxExtreme, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rRtxExt.ok, false);
+  assert.equal(rRtxExt.hard, true);
+  assert.equal(rRtxExt.tier, 1);
+  assert.ok(rRtxExt.reason.startsWith("WEBGL_GPU_TIMING_LIE"));
+
+  // Missing CPU ratio (wp=0/wl=0) on slow RTX GPU MUST stay Tier-1 hard (cannot earn mild advisory)
+  const rtxNoCpu = JSON.parse(JSON.stringify(rtxCold));
+  rtxNoCpu.w.wp = 0;
+  rtxNoCpu.w.wl = 0;
+  const rRtxNoCpu = evaluateBlindTelemetry(rtxNoCpu, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rRtxNoCpu.ok, false);
+  assert.equal(rRtxNoCpu.hard, true);
+  assert.equal(rRtxNoCpu.tier, 1);
+
+  // Direct verifyWebglGpuCoherence omitting cpuRatio fails closed (mild: false)
+  const directNoCpu = verifyWebglGpuCoherence({
+    wr: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4090, OpenGL 4.6)",
+    glMs: 180,
+    glPx: ticket.expectedGlPx,
+    expectedPx: ticket.expectedGlPx,
+    blockSoftwareWebgl: true,
+    requireGpuTiming: false,
+  });
+  assert.equal(directNoCpu.ok, false);
+  assert.equal(directNoCpu.mild, false);
+
+  // Main-thread stripped renderer while Worker exposes GPU -> WEBGL_WORKER_RENDERER_MISMATCH
+  const strippedWr = makeCleanRaw();
+  strippedWr.m.gl[2] = "";
+  const rStrippedWr = evaluateBlindTelemetry(strippedWr, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rStrippedWr.ok, false);
+  assert.equal(rStrippedWr.hard, true);
+  assert.ok(rStrippedWr.reason.startsWith("WEBGL_WORKER_RENDERER_MISMATCH"));
+
+  // Spoofed iOS UA from Windows desktop MUST fail OS_PLATFORM_LIE / GPU_OS_LIE (cannot bypass ifr[6]!)
+  const spoofIos = makeCleanRaw();
+  spoofIos.w.ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B83 Instagram 358.0";
+  spoofIos.m.pl = "Win32";
+  spoofIos.w.pl = "Win32";
+  spoofIos.m.if = [1, 1, 0, 0, 0, 0, 1];
+  const rSpoofIos = evaluateBlindTelemetry(spoofIos, ticket, { ua: spoofIos.w.ua }, profHard);
+  assert.equal(rSpoofIos.ok, false);
+  assert.equal(rSpoofIos.hard, true);
+  assert.equal(rSpoofIos.reason, "OS_PLATFORM_LIE");
+
+  // Spoofed Android UA with desktop RTX GPU in w.wr MUST fail GPU_OS_LIE
+  const spoofAnd = makeCleanRaw();
+  const andUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+  spoofAnd.w.ua = andUa;
+  spoofAnd.m.pl = "Linux armv8l";
+  spoofAnd.w.pl = "Linux armv8l";
+  spoofAnd.m.gl[2] = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4090, Direct3D11)";
+  const rSpoofAnd = evaluateBlindTelemetry(spoofAnd, ticket, { ua: andUa }, profHard);
+  assert.equal(rSpoofAnd.ok, false);
+  assert.equal(rSpoofAnd.hard, true);
+  assert.equal(rSpoofAnd.reason, "GPU_OS_LIE");
+
+  // Log/CRLF injection via wr or raw w.wg is sanitized out of verdict reason
+  const crlfRaw = makeCleanRaw();
+  crlfRaw.m.gl[2] = "ANGLE (NVIDIA, RTX 4090\r\nFAKE_LOG)";
+  crlfRaw.w.wr = crlfRaw.m.gl[2];
+  crlfRaw.m.gl[4] = 300;
+  crlfRaw.w.wg = "300\nINJECTED";
+  const rCrlf = evaluateBlindTelemetry(crlfRaw, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rCrlf.ok, false);
+  assert.equal(/[\r\n]/.test(rCrlf.reason), false);
 
   // Real cold-clock NVIDIA desktop GPU (48.5ms) MUST NOT false-positive!
   const realNv = makeCleanRaw();
@@ -440,6 +609,14 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(cRebind.ticket.uaHash, "ios-ig-ua");
   assert.equal(rebindStore.consumeScript(tMeta.ticketId, { ip: "205.147.17.29", uaHash: "ios-ig-ua", allowRebind: true }).reason, "SCRIPT_TICKET_REUSED");
 
+  // Zero-PoW verified-session tickets (`difficulty === 0`) MUST NEVER allow rebinding to a different IP/UA!
+  const tZeroPow = rebindStore.mint({ ip: "203.0.113.10", uaHash: "clean-ua", routeKey: "/docs", difficulty: 0 });
+  tZeroPow.scriptBuf = Buffer.from("console.log(0);");
+  assert.equal(
+    rebindStore.consumeScript(tZeroPow.ticketId, { ip: "203.0.113.10", uaHash: "penalized-ua", allowRebind: true }).reason,
+    "SCRIPT_TICKET_BINDING_MISMATCH",
+  );
+
   // Ticket difficulty: explicit 0 MUST remain 0 (zero-PoW verified cross-route sessions), while omitted/invalid/negative defaults to 14
   assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: 0 }).difficulty, 0);
   assert.equal(rebindStore.mint({ ip: "203.0.113.10", uaHash: "u", routeKey: "/docs", difficulty: undefined }).difficulty, 14);
@@ -459,7 +636,35 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   noGlRaw.w.wr = ""; noGlRaw.w.wg = 0;
   noGlRaw.m.gl = ["", -1, "", "", -1, null, null];
   const noGlOk = evaluateBlindTelemetry(noGlRaw, ticket, { ua: CHROME_UA }, profHard);
-  assert.equal(noGlOk.ok, true, `WebGL-unavailable real desktop with >=2 other witnesses MUST pass in hardened: ${noGlOk.reason}`);
+  assert.equal(noGlOk.ok, true, `WebGL-unavailable real desktop with >=2 other witnesses MUST pass as Tier-2 advisory in hardened: ${noGlOk.reason}`);
+  assert.equal(noGlOk.tier, 2);
+  assert.deepEqual(noGlOk.advisories, ["WEBGL_UNAVAILABLE"]);
+  // Stripped/empty m.gl MUST NOT qualify as webglUnavailable (Tier-1 hard!)
+  const strippedGl = JSON.parse(JSON.stringify(noGlRaw));
+  strippedGl.m.gl = [];
+  const strippedGlRes = evaluateBlindTelemetry(strippedGl, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(strippedGlRes.ok, false);
+  assert.equal(strippedGlRes.hard, true);
+  // Stubbed null c2/gl metrics MUST NOT coerce Number(null)===0 into anyWitnessRan=true (stays Tier-1 hard!)
+  const nullStub = makeCleanRaw();
+  nullStub.m.c2 = ["", null, 0];
+  nullStub.m.gl = ["", null, "", "", -1, null, null];
+  nullStub.m.ad = ["", null, 0];
+  nullStub.m.dm = ["", -1, -1];
+  const nullStubRes = evaluateBlindTelemetry(nullStub, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(nullStubRes.ok, false);
+  assert.equal(nullStubRes.hard, true);
+  assert.equal(nullStubRes.reason, "WITNESS_INSUFFICIENT");
+  // Weight-2 kinematics soft failure MUST deny softly on hardened (never advisory pass!) and hard-fail on fortress
+  const softKin = makeCleanRaw();
+  softKin.k = { k: "c", tr: 1, dw: 5 };
+  const rSoftKin = evaluateBlindTelemetry(softKin, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rSoftKin.ok, false);
+  assert.equal(rSoftKin.hard, false);
+  assert.equal(rSoftKin.tier, 2);
+  const rSoftKinFort = evaluateBlindTelemetry(softKin, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
+  assert.equal(rSoftKinFort.ok, false);
+  assert.equal(rSoftKinFort.hard, true);
   const noGlFort = evaluateBlindTelemetry(noGlRaw, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
   assert.equal(noGlFort.ok, false, "fortress MUST still reject WebGL-unavailable");
   assert.equal(noGlFort.hard, true);
@@ -499,16 +704,27 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
     "Chromium Wayland outerWidth/outerHeight===0 with valid inner bounds MUST pass 0-FP",
   );
 
-  // Background/prerendered 0x0 inner viewport defers as soft retry on hardened, stays hard on fortress
+  // Background/prerendered 0x0 inner viewport: isolated Tier-2 advisory pass on hardened, hard on fortress
   const bgZeroInner = makeCleanRaw();
   bgZeroInner.m.gm = [0, 0, 0, 0, 1920, 1080, 1, 1, 0, 0];
   const bgZeroRes = evaluateBlindTelemetry(bgZeroInner, ticket, { ua: CHROME_UA }, profHard);
-  assert.equal(bgZeroRes.ok, false);
-  assert.equal(bgZeroRes.hard, false, "Transient 0x0 background/prerender viewport MUST soft-fail on hardened");
-  assert.equal(bgZeroRes.reason, "VIEWPORT_GEOMETRY_ANOMALY");
+  assert.equal(bgZeroRes.ok, true, "Isolated 0x0 background/prerender viewport MUST pass as Tier-2 advisory on hardened");
+  assert.equal(bgZeroRes.hard, false);
+  assert.equal(bgZeroRes.tier, 2);
+  assert.deepEqual(bgZeroRes.advisories, ["VIEWPORT_GEOMETRY_ANOMALY"]);
   const bgZeroFort = evaluateBlindTelemetry(bgZeroInner, ticket, { ua: CHROME_UA }, resolveHardnessProfile("fortress"));
   assert.equal(bgZeroFort.ok, false);
   assert.equal(bgZeroFort.hard, true);
+  assert.equal(bgZeroFort.tier, 1);
+
+  // Corroborated Tier-2: mild drift + 0x0 inner viewport in same request MUST deny softly (never advisory pass!)
+  const driftPlusZero = JSON.parse(JSON.stringify(mildDrift));
+  driftPlusZero.m.gm = [0, 0, 0, 0, 1920, 1080, 1, 1, 0, 0];
+  const rDriftZero = evaluateBlindTelemetry(driftPlusZero, ticket, { ua: CHROME_UA }, profHard);
+  assert.equal(rDriftZero.ok, false, "Two independent Tier-2 heuristics MUST corroborate into a soft denial");
+  assert.equal(rDriftZero.hard, false);
+  assert.equal(rDriftZero.tier, 2);
+  assert.equal(rDriftZero.advisories.length, 2);
 
   // Negative viewport dimensions MUST still fail hard
   const negGeom = makeCleanRaw();
@@ -518,16 +734,19 @@ test("Blind-Spot Server-Side Telemetry Judge, Hardness Profiles & Persistent Har
   assert.equal(negGeomRes.hard, true);
   assert.equal(negGeomRes.reason, "VIEWPORT_GEOMETRY_ANOMALY");
 
-  // C) Windows ANGLE HLSL first-run shader compile Worker gap (~291ms) MUST pass in hardened,
-  //    mild spike (700ms with clean drift) is soft-blocked, while huge stall (>1100ms) stays HARD-BLOCKED!
+  // C) Windows ANGLE HLSL first-run shader compile Worker gap (~291ms) MUST pass cleanly in hardened,
+  //    isolated mild spike (700ms with clean drift) passes as Tier-2 advisory, while huge stall (>1100ms) stays HARD-BLOCKED!
   const winAngle = makeCleanRaw();
   winAngle.w.wm = 291; winAngle.w.wt = 420; winAngle.m.mt = 410; winAngle.m.dt = 418;
   assert.equal(evaluateBlindTelemetry(winAngle, ticket, { ua: CHROME_UA }, profHard).ok, true, "291ms ANGLE compile gap MUST pass");
   const mildGap = makeCleanRaw();
   mildGap.w.wm = 700; mildGap.w.wt = 740; mildGap.m.mt = 720; mildGap.m.dt = 735;
   const mildGapRes = evaluateBlindTelemetry(mildGap, ticket, { ua: CHROME_UA }, profHard);
-  assert.equal(mildGapRes.ok, false);
-  assert.equal(mildGapRes.hard, false, "Mild CPU gap with clean drift should soft-fail, not instant IP-ban");
+  assert.equal(mildGapRes.ok, true, "Isolated mild CPU gap with clean drift passes as Tier-2 advisory on hardened");
+  assert.equal(mildGapRes.hard, false);
+  assert.equal(mildGapRes.tier, 2);
+  assert.equal(mildGapRes.advisories.length, 1);
+  assert.ok(mildGapRes.advisories[0].startsWith("WORKER_GAP_STALL"));
   const hugeGap = makeCleanRaw();
   hugeGap.w.wm = 1500; hugeGap.w.wt = 900; hugeGap.m.mt = 880; hugeGap.m.dt = 895;
   const hugeGapRes = evaluateBlindTelemetry(hugeGap, ticket, { ua: CHROME_UA }, profHard);

@@ -13,7 +13,9 @@ const SOFTWARE_WEBGL_RE = /SwiftShader|Subzero|llvmpipe|Mesa OffScreen|Software 
 const HEADLESS_SW_WEBGL_RE = /SwiftShader|Subzero|llvmpipe|Mesa OffScreen|Software Rasterizer/i;
 const WINDOWS_BASIC_SW_RE = /Microsoft Basic Render Driver/i;
 const HIGH_END_GPU_RE = /\b(?:RTX|GTX\s*(?:10|16)\d{2}|RX\s*[6789]\d{3}|Radeon\s+Pro|Apple\s+M[1-5])\b/i;
-const DESKTOP_HW_GPU_RE = /\b(?:NVIDIA|GeForce|RTX|GTX|Radeon|AMD|Intel|UHD|Iris|Apple\s+M[1-5]|Mesa\s+Intel|Mesa\s+AMD)\b/i;
+const DESKTOP_HW_GPU_RE = /\b(?:NVIDIA|GeForce|RTX|GTX|RX\s*[6789]\d{3}|Radeon|AMD|Intel|UHD|Iris|Apple\s+M[1-5]|Mesa\s+Intel|Mesa\s+AMD)\b/i;
+const IOS_DESKTOP_GPU_RE = /\b(?:Direct3D\d*|D3D11|D3D9|NVIDIA|GeForce|Radeon|Mesa|Intel)\b/i;
+const ANDROID_DESKTOP_GPU_RE = /\b(?:Direct3D\d*|D3D11|D3D9|Apple\s+GPU|Apple\s+M\d|GeForce|Radeon|Mesa\s+Intel|Mesa\s+AMD)\b/i;
 const MOBILE_IAB_RE = /(?:FBAN|FBAV|FB_IAB|FBIOS|FB4A|Instagram|LinkedInApp|Twitter|Line\/|MicroMessenger|WeChat|BytedanceWebview|TikTok|Musical_ly|Snapchat|Telegram|WhatsApp|Pinterest|Reddit|GSA\/|CriOS|FxiOS|EdgiOS|DuckDuckGo|SamsungBrowser|\bwv\))/i;
 const SOCIAL_PREVIEW_CRAWLER_RE = /(?:facebookexternalhit|facebot|meta-externalagent|WhatsApp\/|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Snapchat|Pinterestbot|Redditbot|Embedly|SkypeUriPreview|vkShare|Iframely|Applebot)/i;
 const SEARCH_INDEX_CRAWLER_RE = /(?:Googlebot|Google-InspectionTool|Storebot-Google|bingbot|DuckDuckBot|YandexBot|Slurp)/i;
@@ -353,7 +355,8 @@ function createPolymorphicTicketStore({
     const reqIp = String(ip || "");
     const reqUaHash = String(uaHash || "");
     if (rec.ip !== reqIp || rec.uaHash !== reqUaHash) {
-      if (allowRebind) {
+      // Never rebind zero-PoW verified-session tickets (`difficulty === 0`).
+      if (allowRebind && rec.difficulty > 0) {
         rec.ip = reqIp;
         rec.uaHash = reqUaHash;
       } else {
@@ -523,41 +526,82 @@ function verifyHumanKinematics(
   return { ok: false, reason: "KINEMATICS_UNKNOWN_KIND", hard: true };
 }
 
+const EMPTY_ADVISORIES = Object.freeze([]);
+const PRESET_PROFILE_SET = new Set(Object.values(HARDNESS_PROFILES));
+const LOG_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]+/g;
+
+function sanitizeLogStr(val, maxLen = 120) {
+  return String(val ?? "").replace(LOG_CTRL_RE, " ").slice(0, maxLen);
+}
+
+function classifyGpuApiFamily(s) {
+  if (/Direct3D|D3D11|D3D9/i.test(s)) return "d3d";
+  if (/Apple GPU|Apple M\d|Metal/i.test(s)) return "apple";
+  if (/\bMesa\b/i.test(s)) return "mesa";
+  return "";
+}
+
+function validVec4(vec) {
+  return (
+    Array.isArray(vec) &&
+    vec.length === 4 &&
+    typeof vec[0] === "number" && Number.isFinite(vec[0]) &&
+    typeof vec[1] === "number" && Number.isFinite(vec[1]) &&
+    typeof vec[2] === "number" && Number.isFinite(vec[2]) &&
+    typeof vec[3] === "number" && Number.isFinite(vec[3])
+  );
+}
+
+function hardVerdict(score, flags, reason) {
+  return { ok: false, score, flags, hard: true, tier: 1, reason, advisories: EMPTY_ADVISORIES };
+}
+
+function pushTier2(acc, weight, score, flags, reason) {
+  if (acc === null) return { points: weight, score, flags, reasons: [reason] };
+  acc.points += weight;
+  acc.score += score;
+  acc.flags |= flags;
+  acc.reasons.push(reason);
+  return acc;
+}
+
 /**
  * Verifies WebGL renderer, dual-coordinate 512x512 fragment shader pixel witness,
  * and hardware GPU timing + Worker CPU contention coherence (catches SwiftShader + GPU string spoofing).
  */
-function verifyWebglGpuCoherence({
-  wr = "",
-  workerWr = "",
-  glMs = -1,
-  workerGpuMs = -1,
-  cpuRatio = 1,
-  glPx = null,
-  glPx2 = null,
-  expectedPx = [119, 126, 96, 255],
-  expectedPx2 = null,
-  blockSoftwareWebgl = true,
-  strictWindowsBasicDriver = false,
-  requireShaderWitness = true,
-  requireGpuTiming = false,
-  gpuTimingMaxMs = 52,
-  gpuCpuContentionRatio = 0.86,
-  maxTimingSkewMs = 220,
-  isMobile = false,
-} = {}) {
+function verifyWebglGpuCoherence(params = {}) {
+  const p = params && typeof params === "object" ? params : {};
+  const {
+    wr = "",
+    workerWr = "",
+    glMs = -1,
+    workerGpuMs = -1,
+    cpuRatio = 1,
+    hasCpuRatio,
+    glPx = null,
+    glPx2 = null,
+    expectedPx = [119, 126, 96, 255],
+    expectedPx2 = null,
+    blockSoftwareWebgl = true,
+    strictWindowsBasicDriver = false,
+    requireShaderWitness = true,
+    requireGpuTiming = false,
+    gpuTimingMaxMs = 52,
+    gpuCpuContentionRatio = 0.86,
+    maxTimingSkewMs = 220,
+    isMobile = false,
+  } = p;
+  const effectiveHasCpuRatio =
+    hasCpuRatio !== undefined ? Boolean(hasCpuRatio) : p.cpuRatio !== undefined;
   const renderer = String(wr || "");
   const wRenderer = String(workerWr || "");
   const swRe = strictWindowsBasicDriver ? SOFTWARE_WEBGL_RE : HEADLESS_SW_WEBGL_RE;
-  const classifyGpuApiFamily = (s) => {
-    if (/Direct3D|D3D11|D3D9/i.test(s)) return "d3d";
-    if (/Apple GPU|Apple M\d|Metal/i.test(s)) return "apple";
-    if (/\bMesa\b/i.test(s)) return "mesa";
-    return "";
-  };
   if (blockSoftwareWebgl) {
     if (swRe.test(renderer) || (wRenderer && swRe.test(wRenderer))) {
       return { ok: false, reason: "HEADLESS_SOFTWARE_WEBGL" };
+    }
+    if (wRenderer && !renderer) {
+      return { ok: false, reason: "WEBGL_WORKER_RENDERER_MISMATCH" };
     }
     if (wRenderer && renderer) {
       const mApi = classifyGpuApiFamily(renderer);
@@ -568,7 +612,6 @@ function verifyWebglGpuCoherence({
     }
   }
   if (requireShaderWitness) {
-    const validVec4 = (vec) => Array.isArray(vec) && vec.length === 4 && vec.every((n) => typeof n === "number" && Number.isFinite(n));
     if (!validVec4(expectedPx)) {
       return { ok: false, reason: "WEBGL_SHADER_EXPECTED_INVALID" };
     }
@@ -576,8 +619,8 @@ function verifyWebglGpuCoherence({
       return { ok: false, reason: "WEBGL_SHADER_WITNESS_MISSING" };
     }
     for (let i = 0; i < 4; i++) {
-      const v = Number(glPx[i]);
-      if (!Number.isInteger(v) || Math.abs(v - expectedPx[i]) > 6) {
+      const v = glPx[i];
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 255 || Math.abs(v - expectedPx[i]) > 6) {
         return { ok: false, reason: "WEBGL_SHADER_WITNESS_MISMATCH" };
       }
     }
@@ -589,8 +632,8 @@ function verifyWebglGpuCoherence({
         return { ok: false, reason: "WEBGL_SHADER_WITNESS2_MISSING" };
       }
       for (let i = 0; i < 4; i++) {
-        const v = Number(glPx2[i]);
-        if (!Number.isInteger(v) || Math.abs(v - expectedPx2[i]) > 6) {
+        const v = glPx2[i];
+        if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 255 || Math.abs(v - expectedPx2[i]) > 6) {
           return { ok: false, reason: "WEBGL_SHADER_WITNESS2_MISMATCH" };
         }
       }
@@ -614,17 +657,26 @@ function verifyWebglGpuCoherence({
       return { ok: false, reason: "WEBGL_GPU_TIMING_MISSING" };
     }
     if (Number.isFinite(effectiveMs)) {
-      if (effectiveMs > 140 && HIGH_END_GPU_RE.test(renderer)) {
-        return { ok: false, reason: "WEBGL_GPU_TIMING_LIE" };
-      }
+      const isDesktopHw = DESKTOP_HW_GPU_RE.test(renderer) || (wRenderer !== "" && DESKTOP_HW_GPU_RE.test(wRenderer));
+      const isHighEnd = HIGH_END_GPU_RE.test(renderer) || (wRenderer !== "" && HIGH_END_GPU_RE.test(wRenderer));
+      // Check CPU contention FIRST (including missing/starved wp/wl) so disguised SwiftShader
+      // claiming a hardware/high-end GPU is ALWAYS caught as Tier-1 WEBGL_SW_CPU_CONTENTION.
       if (
         requireGpuTiming &&
         effectiveMs > gpuTimingMaxMs &&
-        DESKTOP_HW_GPU_RE.test(renderer) &&
-        Number.isFinite(ratio) &&
-        ratio < gpuCpuContentionRatio
+        isDesktopHw &&
+        (!effectiveHasCpuRatio || !Number.isFinite(ratio) || ratio < gpuCpuContentionRatio)
       ) {
-        return { ok: false, reason: "WEBGL_SW_CPU_CONTENTION" };
+        return { ok: false, reason: "WEBGL_SW_CPU_CONTENTION", mild: false };
+      }
+      if (effectiveMs > 140 && isHighEnd) {
+        const mild =
+          !strictWindowsBasicDriver &&
+          effectiveMs <= 260 &&
+          effectiveHasCpuRatio &&
+          Number.isFinite(ratio) &&
+          ratio >= gpuCpuContentionRatio;
+        return { ok: false, reason: "WEBGL_GPU_TIMING_LIE", mild };
       }
     }
   }
@@ -632,189 +684,201 @@ function verifyWebglGpuCoherence({
 }
 
 /**
- * 100% SERVER-SIDE BLIND TELEMETRY JUDGE.
+ * 100% SERVER-SIDE BLIND TELEMETRY JUDGE (2-Tier Corroborated Architecture).
  *
  * The client sends ONLY raw unjudged physical/browser observations encrypted and
  * HMAC-signed inside the Dedicated Web Worker. Zero scores, zero failure bitmasks,
  * zero regexes, and zero policy thresholds exist in client JS.
+ *
+ * - Tier 1 (deterministic proofs): immediate hard block (`ok: false, hard: true, tier: 1`).
+ * - Tier 2 (noisy environmental heuristics): an isolated weight-1 signal passes as an
+ *   advisory (`ok: true, tier: 2, advisories: [...]`) on non-`fortress` profiles (bounded by
+ *   `TrialRateLimiter.recordAdvisory`), while 2+ corroborated Tier-2 signals or weight-2
+ *   standalone soft signals deny softly (`ok: false, hard: false, tier: 2`). In `fortress`
+ *   mode, every Tier-2 signal is a Tier-1 hard block.
  */
 function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const profile =
-    profileInput && typeof profileInput === "object" && profileInput.level
+    PRESET_PROFILE_SET.has(profileInput)
       ? profileInput
-      : resolveHardnessProfile(typeof profileInput === "string" ? profileInput : "hardened");
+      : profileInput && typeof profileInput === "object" && typeof profileInput.level === "string"
+        ? resolveHardnessProfile(profileInput.level, profileInput)
+        : resolveHardnessProfile(typeof profileInput === "string" ? profileInput : "hardened");
 
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ok: false, score: 100, flags: 1, hard: true, reason: "TELEMETRY_MALFORMED" };
+    return hardVerdict(100, 1, "TELEMETRY_MALFORMED");
   }
 
-  const ua = String(ctx.ua || "");
+  const ua = String(ctx && typeof ctx === "object" ? ctx.ua || "" : "");
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-  const isIosWebView = /(?:iPhone|iPad|iPod)/i.test(ua) && !/Version\/[\d.]+.*Safari\//i.test(ua);
-  const isIos = /(?:iPhone|iPad|iPod)/i.test(ua);
+  const isIphoneOrIpod = /(?:iPhone|iPod)/i.test(ua);
+  const isIos = isIphoneOrIpod || /iPad/i.test(ua);
+  const isIosWebView = isIos && !/Version\/[\d.]+.*Safari\//i.test(ua);
   const isMobileIab = isMobile && (MOBILE_IAB_RE.test(ua) || isIosWebView);
-  const isFirefox = /Firefox\//.test(ua);
-  const isChromium = /(?:Chrome|Chromium|Edg)\//.test(ua) && !isFirefox;
+  const isFirefox = /Firefox\//i.test(ua);
+  const isChromium = /(?:Chrome|Chromium|Edg)\//i.test(ua) && !isFirefox;
+  const uaAndroid = /Android/i.test(ua);
+  const uaWin = /Windows NT/i.test(ua);
+  const uaMac = /Macintosh|Mac OS X/i.test(ua) && !isIos;
+  const uaLinux = /Linux/i.test(ua) && !uaAndroid;
+  const isFortress = profile.level === "fortress";
 
   const w = raw.w; // Worker-sealed block (main thread never sees or edits these!)
   const m = raw.m; // Main-thread raw probe observations
   const k = raw.k; // Raw kinematics
-  if (!w || typeof w !== "object" || !m || typeof m !== "object") {
-    return { ok: false, score: 100, flags: 1, hard: true, reason: "TELEMETRY_MISSING_SECTIONS" };
+  if (!w || typeof w !== "object" || Array.isArray(w) || !m || typeof m !== "object" || Array.isArray(m)) {
+    return hardVerdict(100, 1, "TELEMETRY_MISSING_SECTIONS");
   }
 
-  // Defer soft findings until all hard checks have run so a soft spike/anomaly can never mask a hard attack.
-  let softFailure = null;
-  const deferSoft = (verdict) => {
-    if (!softFailure) softFailure = verdict;
-  };
+  // Zero-alloc lazy Tier-2 accumulator on the clean hot path (no per-call closure or V8 Context).
+  let tier2 = null;
 
   // 1) Worker-vs-Main Anti-Debugger Pause Physics (defeats CDP Debugger.setBreakpoint!)
-  const strictFields = profile.level === "strict" || profile.level === "hardened" || profile.level === "fortress";
+  const strictFields = profile.level === "strict" || profile.level === "hardened" || isFortress;
   const wTotal = typeof w.wt === "number" ? w.wt : Number.NaN;
   const mTotal = typeof m.mt === "number" ? m.mt : Number.NaN;
   const dTotal = typeof m.dt === "number" ? m.dt : Number.NaN;
   const wMaxGap = typeof w.wm === "number" ? w.wm : Number.NaN;
   const mobilePad = isMobile ? 1800 : 0;
-  if (!Number.isFinite(wTotal) || !Number.isFinite(mTotal) || wTotal < 1 || mTotal < 0) {
-    return { ok: false, score: 20, flags: 1, hard: true, reason: "TIMING_INVALID" };
+  if (!Number.isFinite(wTotal) || !Number.isFinite(mTotal) || wTotal < 1 || mTotal < 0 || (Number.isFinite(wMaxGap) && wMaxGap < 0)) {
+    return hardVerdict(20, 1, "TIMING_INVALID");
   }
   // Note: allow small negative dTotal from backwards NTP wall-clock steps (bounded below by Math.abs(wTotal - dTotal))!
-  if (strictFields && (!Number.isFinite(dTotal) || !Number.isFinite(wMaxGap) || wMaxGap < 0)) {
-    return { ok: false, score: 20, flags: 1, hard: true, reason: "TIMING_FIELDS_MISSING" };
+  if (strictFields && (!Number.isFinite(dTotal) || !Number.isFinite(wMaxGap))) {
+    return hardVerdict(20, 1, "TIMING_FIELDS_MISSING");
   }
-  if (wTotal > profile.maxAuditBurstMs + mobilePad) {
-    return {
-      ok: false,
-      score: 20,
-      flags: 2,
-      hard: true,
-      reason: `DEBUGGER_BURST_TOO_SLOW(wt=${Math.round(wTotal)},max=${profile.maxAuditBurstMs + mobilePad})`,
-    };
-  }
+  const burstLimit = profile.maxAuditBurstMs + mobilePad;
   const driftLimit = profile.maxWorkerDriftMs + (isMobile ? 450 : 0);
   const drift = Math.abs(wTotal - mTotal);
+  const burstMs = Math.max(wTotal, mTotal);
+  // Require positive Date.now() corroboration to earn Tier-2 timing leniency (never fail-open on omitted dt).
+  const clocksAgree = Number.isFinite(dTotal) && Math.abs(dTotal - mTotal) <= 120;
+
+  if (burstMs > burstLimit) {
+    const mildBurstCap = profile.maxAuditBurstMs * 2 + mobilePad;
+    const mildBurst = burstMs <= mildBurstCap && clocksAgree && drift <= 120;
+    const reason = `DEBUGGER_BURST_TOO_SLOW(wt=${Math.round(burstMs)},max=${burstLimit})`;
+    if (!mildBurst || isFortress) return hardVerdict(20, 2, reason);
+    tier2 = pushTier2(tier2, 1, 20, 2, reason);
+  }
   if (drift > driftLimit) {
-    // A single mild Worker<->Main IPC/scheduling hiccup while the overall burst is fast and
-    // main-thread Date.now() agrees with performance.now() gets a deferred soft strike instead of
-    // an instant lockout (parity with WORKER_GAP_STALL below), without ever masking hard attacks.
-    const clocksAgree = !Number.isFinite(dTotal) || Math.abs(dTotal - mTotal) <= 120;
-    const mildIpcJitter =
-      profile.level !== "fortress" &&
-      wTotal <= profile.maxAuditBurstMs + mobilePad &&
-      drift <= driftLimit * 2 &&
-      clocksAgree;
-    const driftVerdict = {
-      ok: false,
-      score: 20,
-      flags: 4,
-      hard: !mildIpcJitter,
-      reason: `DEBUGGER_WORKER_DRIFT(wt=${Math.round(wTotal)},mt=${Math.round(mTotal)})`,
-    };
-    if (driftVerdict.hard) return driftVerdict;
-    deferSoft(driftVerdict);
+    // A single mild Worker<->Main IPC/scheduling hiccup while overall burst is fast and
+    // main-thread Date.now() agrees with performance.now() is Tier-2 (weight 1); severe
+    // drift, burst overrun, or clock disagreement stays Tier-1 hard.
+    const mildIpcJitter = burstMs <= burstLimit && drift <= driftLimit * 2 && clocksAgree;
+    const reason = `DEBUGGER_WORKER_DRIFT(wt=${Math.round(wTotal)},mt=${Math.round(mTotal)})`;
+    if (!mildIpcJitter || isFortress) return hardVerdict(20, 4, reason);
+    tier2 = pushTier2(tier2, 1, 20, 4, reason);
   }
   if (Number.isFinite(dTotal) && Math.abs(wTotal - dTotal) > Math.max(300, profile.maxWorkerDriftMs * 2) + mobilePad) {
-    return {
-      ok: false,
-      score: 20,
-      flags: 8,
-      hard: true,
-      reason: `CLOCK_SKEW_TAMPER(wt=${Math.round(wTotal)},dt=${Math.round(dTotal)})`,
-    };
+    return hardVerdict(20, 8, `CLOCK_SKEW_TAMPER(wt=${Math.round(wTotal)},dt=${Math.round(dTotal)})`);
   }
   const gapLimit = profile.maxWorkerGapMs + mobilePad;
   if (Number.isFinite(wMaxGap) && wMaxGap > gapLimit) {
-    // A single mild CPU/shader-compile scheduler spike with clean Worker-vs-Main drift
-    // gets a deferred soft strike so Windows ANGLE laptops don't suffer instant 15m IP bans,
-    // without ever masking hard failures detected later in this evaluation.
-    const mildCpuSpike =
-      profile.level !== "fortress" &&
-      wMaxGap <= gapLimit * 2 &&
-      Math.abs(wTotal - mTotal) <= 120;
-    const gapVerdict = {
-      ok: false,
-      score: 20,
-      flags: 16,
-      hard: !mildCpuSpike,
-      reason: `WORKER_GAP_STALL(gap=${Math.round(wMaxGap)})`,
-    };
-    if (gapVerdict.hard) return gapVerdict;
-    deferSoft(gapVerdict);
+    const mildGapCap = profile.maxWorkerGapMs * 2 + mobilePad;
+    const mildCpuSpike = wMaxGap <= mildGapCap && drift <= 120 && clocksAgree;
+    const reason = `WORKER_GAP_STALL(gap=${Math.round(wMaxGap)})`;
+    if (!mildCpuSpike || isFortress) return hardVerdict(20, 16, reason);
+    tier2 = pushTier2(tier2, 1, 20, 16, reason);
   }
 
   // 2) Native Function, ShadowRoot Iframe Realm, WebDriver, Automation Globals, CDP (Main + Worker)
   const nt = Array.isArray(m.nt) ? m.nt : [];
   if (nt[0] !== 1 || nt[1] !== 1 || nt[2] !== 0) {
-    return { ok: false, score: 12, flags: 1024, hard: true, reason: "NATIVE_TOSTRING_TAMPER" };
+    return hardVerdict(12, 1024, "NATIVE_TOSTRING_TAMPER");
   }
   const ifr = Array.isArray(m.if) ? m.if : [];
-  if (ifr.length < 6) {
-    return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
+  const minIfrLen = isFortress ? 7 : 6;
+  if (ifr.length < minIfrLen) {
+    return hardVerdict(12, 1024, "IFRAME_REALM_HOOK");
   }
-  const netHookBad = ifr.length >= 7 && ifr[6] !== 0 && !isMobileIab && !isIos;
+  const exemptMobileBridge = !isFortress && (isMobileIab || isIos);
+  const netHookBad = ifr.length >= 7 && ifr[6] !== 0 && !exemptMobileBridge;
   if (ifr[0] !== 1 || ifr[1] !== 1 || ifr[3] !== 0 || netHookBad) {
-    return { ok: false, score: 12, flags: 1024, hard: true, reason: "IFRAME_REALM_HOOK" };
+    return hardVerdict(12, 1024, "IFRAME_REALM_HOOK");
   }
   if (ifr[2] === 1 || m.wd === 1 || w.wd === 1) {
-    return { ok: false, score: 12, flags: 64, hard: true, reason: "WEBDRIVER_ACTIVE" };
+    return hardVerdict(12, 64, "WEBDRIVER_ACTIVE");
   }
   if (ifr[4] !== 0 || ifr[5] !== 0) {
-    return { ok: false, score: 12, flags: 512, hard: true, reason: "NAVIGATOR_PROTO_SPOOF" };
+    return hardVerdict(12, 512, "NAVIGATOR_PROTO_SPOOF");
   }
   if (m.au === 1) {
-    return { ok: false, score: 12, flags: 256, hard: true, reason: "AUTOMATION_GLOBAL_PRESENT" };
+    return hardVerdict(12, 256, "AUTOMATION_GLOBAL_PRESENT");
   }
   const cp = Array.isArray(m.cp) ? m.cp : [];
-  if (cp[0] === 1 || ((!isMobileIab && !isIos) && cp[1] === 1) || w.cdp === 1) {
-    return { ok: false, score: 14, flags: 128, hard: true, reason: `CDP_ACTIVE(m=${cp[0]},t=${cp[1]},w=${w.cdp})` };
+  if (cp[0] === 1 || (!exemptMobileBridge && cp[1] === 1) || w.cdp === 1) {
+    const c0 = cp[0] === 1 ? 1 : 0;
+    const c1 = cp[1] === 1 ? 1 : 0;
+    const cw = w.cdp === 1 ? 1 : 0;
+    return hardVerdict(14, 128, `CDP_ACTIVE(m=${c0},t=${c1},w=${cw})`);
   }
   if (!w.ua || w.sd !== 1 || !isWorkerUaCoherent(ua, w.ua, isMobileIab)) {
-    return { ok: false, score: 14, flags: 2048, hard: true, reason: "WORKER_INTEGRITY_FAILED" };
+    return hardVerdict(14, 2048, "WORKER_INTEGRITY_FAILED");
   }
   const pl = String(m.pl || "");
   if (w.pl && (!pl || w.pl !== pl)) {
-    return { ok: false, score: 14, flags: 2048, hard: true, reason: "WORKER_PLATFORM_MISMATCH" };
+    return hardVerdict(14, 2048, "WORKER_PLATFORM_MISMATCH");
   }
 
   // 3) Viewport Geometry (100% Server-Side, mobile/fullscreen/Firefox/Wayland-safe)
   const gm = Array.isArray(m.gm) ? m.gm : [];
-  if (strictFields && (gm.length < 10 || gm.slice(0, 10).some((v) => typeof v !== "number" || !Number.isFinite(v)))) {
-    return { ok: false, score: 10, flags: 4096, hard: true, reason: "VIEWPORT_GEOMETRY_MISSING" };
+  let gmAllFinite = gm.length >= 10;
+  if (gmAllFinite) {
+    for (let i = 0; i < 10; i++) {
+      if (typeof gm[i] !== "number" || !Number.isFinite(gm[i])) {
+        gmAllFinite = false;
+        break;
+      }
+    }
+  }
+  if (strictFields && !gmAllFinite) {
+    return hardVerdict(10, 4096, "VIEWPORT_GEOMETRY_MISSING");
   }
   if (gm.length >= 10) {
-    const [ow, oh, iw, ih, sw, sh, , , mtp, fs] = gm.map(Number);
+    if (!gmAllFinite) {
+      return hardVerdict(10, 4096, "VIEWPORT_GEOMETRY_ANOMALY");
+    }
+    const ow = gm[0], oh = gm[1], iw = gm[2], ih = gm[3], sw = gm[4], sh = gm[5], mtp = gm[8], fs = gm[9];
+    // Negative viewport/screen bounds are ALWAYS impossible (Tier-1 hard across all platforms).
+    if (ow < 0 || oh < 0 || iw < 0 || ih < 0 || sw < 0 || sh < 0) {
+      return hardVerdict(10, 4096, "VIEWPORT_GEOMETRY_ANOMALY");
+    }
     const mobileGeom = isMobile || mtp > 1;
-    if (!mobileGeom && !fs && sw >= 600 && sh >= 400) {
-      // Multi-monitor, fractional-DPI (125%/150%), zoomed-out desktop pages (Chrome min 25% zoom
-      // scales CSS innerWidth/Height up to 4x outerWidth/Height), and Chromium Linux Wayland /
-      // unfocused tabs (where outerWidth/outerHeight can legitimately report 0 while innerWidth/Height
-      // are valid) are legitimate. Guard impossibleInner with positive outer bounds so ow===0 never FPs.
-      const neg = ow < 0 || oh < 0 || iw < 0 || ih < 0;
-      const zeroInner = iw === 0 || ih === 0;
-      const impossibleInner = (ow > 0 && iw > ow * 4 + 64) || (oh > 0 && ih > oh * 4 + 64);
-      const extremeOuter = ow > sw * 3 + 128 || oh > sh * 3 + 128;
-      if (!isFirefox && (neg || zeroInner || impossibleInner || extremeOuter || (sw === iw && sh === ih && oh > ih))) {
-        const geomVerdict = {
-          ok: false,
-          score: 10,
-          flags: 4096,
-          hard: neg || impossibleInner || (zeroInner && profile.level === "fortress"),
-          reason: "VIEWPORT_GEOMETRY_ANOMALY",
-        };
-        if (geomVerdict.hard) return geomVerdict;
-        deferSoft(geomVerdict);
+    if (!mobileGeom && !fs) {
+      if (sw === 0 || sh === 0) {
+        return hardVerdict(10, 4096, "VIEWPORT_GEOMETRY_ANOMALY");
       }
-      if (ow > 0 && ow === iw && oh === ih) {
-        return { ok: false, score: 10, flags: 4096, hard: true, reason: "VIEWPORT_HEADLESS_ZERO_CHROME" };
+      if (sw >= 600 && sh >= 400) {
+        const zeroInner = iw === 0 || ih === 0;
+        const asymZeroOuter = (ow === 0) !== (oh === 0);
+        const impossibleInner =
+          (ow > 0 && iw > ow * 4 + 64) ||
+          (oh > 0 && ih > oh * 4 + 64) ||
+          iw > sw * 4 + 128 ||
+          ih > sh * 4 + 128;
+        if (asymZeroOuter || impossibleInner) {
+          return hardVerdict(10, 4096, "VIEWPORT_GEOMETRY_ANOMALY");
+        }
+        if (ow > 0 && ow === iw && oh === ih) {
+          return hardVerdict(10, 4096, "VIEWPORT_HEADLESS_ZERO_CHROME");
+        }
+        const extremeOuter = ow > sw * 3 + 128 || oh > sh * 3 + 128;
+        const rfpMismatch = !isFirefox && sw === iw && sh === ih && oh > ih;
+        const nonLinuxZeroOuter = ow === 0 && oh === 0 && !zeroInner && (isFortress || uaWin || uaMac);
+        if (zeroInner || extremeOuter || rfpMismatch || nonLinuxZeroOuter) {
+          if (isFortress) return hardVerdict(10, 4096, "VIEWPORT_GEOMETRY_ANOMALY");
+          tier2 = pushTier2(tier2, 1, 10, 4096, "VIEWPORT_GEOMETRY_ANOMALY");
+        }
       }
     }
   }
 
   // 4) SVG Bezier Arc-Length Witness (mandatory)
-  const svNum = Number(m.sv);
-  if (!Number.isFinite(svNum) || Math.abs(svNum - ticket.expectedSvgLen) > 2.5) {
-    return { ok: false, score: 12, flags: 32, hard: true, reason: `SVG_WITNESS_MISMATCH(got=${m.sv},exp=${ticket.expectedSvgLen})` };
+  const expSvg = ticket && typeof ticket === "object" ? Number(ticket.expectedSvgLen) : Number.NaN;
+  const svNum = typeof m.sv === "number" ? m.sv : Number(m.sv);
+  if (!Number.isFinite(expSvg) || !Number.isFinite(svNum) || Math.abs(svNum - expSvg) > 2.5) {
+    return hardVerdict(12, 32, `SVG_WITNESS_MISMATCH(got=${sanitizeLogStr(m.sv, 24)},exp=${expSvg})`);
   }
 
   // 5) Hardware Witnesses (Canvas2D, WebGL Clear, Audio, DOMRect — iOS Private Browsing & privacy-farbling tolerant)
@@ -823,15 +887,15 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
   const c2 = Array.isArray(m.c2) ? m.c2 : [];
   if (c2.length >= 3) {
     const [ch, md, ba] = c2;
-    const mdNum = Number(md);
+    const mdNum = typeof md === "number" ? md : Number.NaN;
     if (typeof ch === "string" && ch) {
       if (!safeEqualHexStr(ch, expectedC2d(ticket.challenge))) {
-        return { ok: false, score: 12, flags: 1, hard: true, reason: "WITNESS_C2D_MISMATCH" };
+        return hardVerdict(12, 1, "WITNESS_C2D_MISMATCH");
       }
       wOk++;
       nonGlOk++;
     } else if (mdNum > 10 || Number(ba) !== 0) {
-      return { ok: false, score: 8, flags: 1, hard: true, reason: "CANVAS2D_POISONED" };
+      return hardVerdict(8, 1, "CANVAS2D_POISONED");
     } else if (Number.isFinite(mdNum) && mdNum > 0 && mdNum <= 4 && Number(ba) === 0) {
       // Mild +/-1..4 LSB privacy farbling (Brave Shields / Safari Private) around exact challenge RGB
       wOk++;
@@ -841,14 +905,14 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
 
   const gl = Array.isArray(m.gl) ? m.gl : [];
   const glClearH = gl[0];
-  const glMd = Number(gl[1]);
+  const glMd = typeof gl[1] === "number" ? gl[1] : Number.NaN;
   const wrStr = String(gl[2] || "");
   const glMs = typeof gl[4] === "number" ? gl[4] : Number.NaN;
   const glPx = gl[5];
   const glPx2 = gl[6];
   if (typeof glClearH === "string" && glClearH) {
     if (!safeEqualHexStr(glClearH, expectedGl(ticket.challenge))) {
-      return { ok: false, score: 12, flags: 2, hard: true, reason: "WITNESS_GL_MISMATCH" };
+      return hardVerdict(12, 2, "WITNESS_GL_MISMATCH");
     }
     wOk++;
   } else if (Number.isFinite(glMd) && glMd > 0 && glMd <= 4 && Array.isArray(glPx)) {
@@ -860,12 +924,12 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     const [ah, nz, ma] = ad;
     if (typeof ah === "string" && ah) {
       if (!safeEqualHexStr(ah, expectedAud(ticket.challenge))) {
-        return { ok: false, score: 12, flags: 4, hard: true, reason: "WITNESS_AUD_MISMATCH" };
+        return hardVerdict(12, 4, "WITNESS_AUD_MISMATCH");
       }
       wOk++;
       nonGlOk++;
     } else if (Number(nz) > 0 && Number(ma) > 1e-2) {
-      return { ok: false, score: 8, flags: 4, hard: true, reason: "AUDIO_POISONED" };
+      return hardVerdict(8, 4, "AUDIO_POISONED");
     }
   }
 
@@ -874,102 +938,108 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
     const [dh, errD, errDim] = dm;
     if (typeof dh === "string" && dh) {
       if (!safeEqualHexStr(dh, expectedDom(ticket.challenge))) {
-        return { ok: false, score: 12, flags: 8, hard: true, reason: "WITNESS_DOM_MISMATCH" };
+        return hardVerdict(12, 8, "WITNESS_DOM_MISMATCH");
       }
       wOk++;
       nonGlOk++;
     } else if (Number(errD) > 1.0) {
-      // On iOS Safari / WebKit with viewport-fit=cover, position:fixed top/left can shift by
-      // safe-area/toolbar insets during initial layout while width/height stay exact (errDim <= 0.01).
-      // Real DOMRect noise poisoners perturb box dimensions too, so only tolerate exact-dimension
-      // position shifts on iOS (or legacy 2-element payloads when another hardware witness passed).
-      const hasExactDim = dm.length >= 3 && Number.isFinite(Number(errDim)) && Number(errDim) <= 0.01;
+      const hasExactDim = dm.length >= 3 && typeof errDim === "number" && Number.isFinite(errDim) && errDim >= 0 && errDim <= 0.01;
       const iosSafePosShift = isIos && (hasExactDim || (dm.length === 2 && wOk >= 1));
       if (!iosSafePosShift) {
-        return { ok: false, score: 8, flags: 8, hard: true, reason: "DOMRECT_POISONED" };
+        return hardVerdict(8, 8, "DOMRECT_POISONED");
       }
     }
   }
 
   if (wOk < 1) {
     const anyWitnessRan =
-      (c2.length >= 2 && Number(c2[1]) >= 0) ||
-      (gl.length >= 2 && Number(gl[1]) >= 0) ||
-      (ad.length >= 2 && Number(ad[1]) > 0);
-    const witVerdict = { ok: false, score: 12, flags: 15, hard: !anyWitnessRan, reason: "WITNESS_INSUFFICIENT" };
-    if (witVerdict.hard) return witVerdict;
-    deferSoft(witVerdict);
+      (c2.length >= 2 && typeof c2[1] === "number" && Number.isFinite(c2[1]) && c2[1] >= 0) ||
+      (Number.isFinite(glMd) && glMd >= 0) ||
+      (ad.length >= 2 && typeof ad[1] === "number" && Number.isFinite(ad[1]) && ad[1] > 0);
+    if (!anyWitnessRan || isFortress) {
+      return hardVerdict(12, 15, "WITNESS_INSUFFICIENT");
+    }
+    // Weight 2: zero passing hardware witnesses ALWAYS denies (never advisory-passes).
+    tier2 = pushTier2(tier2, 2, 12, 15, "WITNESS_INSUFFICIENT");
   }
 
   // OS Core Fonts (Win / MacIntel non-touch)
   const fn = Array.isArray(m.fn) ? m.fn : [];
   if (fn.length >= 3) {
-    const [baseW, sansW, mt] = fn.map(Number);
+    const baseW = Number(fn[0]), sansW = Number(fn[1]), mt = Number(fn[2]);
     const isWinPl = pl.startsWith("Win");
     const isMacPl = pl === "MacIntel" && !isMobile;
     if ((isWinPl || isMacPl) && baseW > 0 && sansW > 0 && sansW !== baseW && mt === 0) {
-      return { ok: false, score: 8, flags: 16, hard: true, reason: "OS_FONTS_MISSING" };
+      return hardVerdict(8, 16, "OS_FONTS_MISSING");
     }
   }
 
-  // 6) OS-vs-Platform & OS-vs-GPU Coherence
-  const uaWin = /Windows NT/i.test(ua);
-  const uaMac = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad/i.test(ua);
-  const uaLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+  // 6) OS-vs-Platform & OS-vs-GPU Coherence (desktop + iOS + Android, inspecting both main & Worker GPU)
+  const wWr = String(w.wr || "");
   const effPl = pl || String(w.pl || "");
   if (strictFields && (uaWin || uaMac || uaLinux) && !effPl) {
-    return { ok: false, score: 12, flags: 512, hard: true, reason: "OS_PLATFORM_MISSING" };
+    return hardVerdict(12, 512, "OS_PLATFORM_MISSING");
   }
   if (
     (uaLinux && (effPl.startsWith("Win") || effPl === "MacIntel")) ||
     (uaWin && (effPl.startsWith("Linux") || effPl === "MacIntel")) ||
-    (uaMac && (effPl.startsWith("Win") || effPl.startsWith("Linux")))
+    (uaMac && (effPl.startsWith("Win") || effPl.startsWith("Linux"))) ||
+    (isIos && (effPl.startsWith("Win") || effPl.startsWith("Linux") || (isIphoneOrIpod && effPl === "MacIntel"))) ||
+    (uaAndroid && (effPl.startsWith("Win") || effPl === "MacIntel"))
   ) {
-    return { ok: false, score: 12, flags: 512, hard: true, reason: "OS_PLATFORM_LIE" };
+    return hardVerdict(12, 512, "OS_PLATFORM_LIE");
   }
-  if (
-    (uaWin && /Intel Iris OpenGL Engine|Apple GPU|Apple M\d/i.test(wrStr)) ||
-    ((uaLinux || uaMac) && /Direct3D11|D3D11|Direct3D9/i.test(wrStr))
-  ) {
-    return { ok: false, score: 12, flags: 512, hard: true, reason: "GPU_OS_LIE" };
+  const hasGpuOsLie = (r) =>
+    r !== "" &&
+    ((uaWin && /Intel Iris OpenGL Engine|Apple GPU|Apple M\d/i.test(r)) ||
+      ((uaLinux || uaMac) && /Direct3D11|D3D11|Direct3D9/i.test(r)) ||
+      (isIos && IOS_DESKTOP_GPU_RE.test(r)) ||
+      (uaAndroid && ANDROID_DESKTOP_GPU_RE.test(r)));
+  if (hasGpuOsLie(wrStr) || hasGpuOsLie(wWr)) {
+    return hardVerdict(12, 512, "GPU_OS_LIE");
   }
 
   // 7) Dual-Coord 512x512 WebGL Shader Witness + Software GPU + Worker CPU Contention Physics
-  const wp = Number(w.wp) || 0;
-  const wl = Number(w.wl) || 0;
-  const cpuRatio = wp > 0 && wl > 0 ? wl / wp : 1;
-  const workerGpuMs = typeof w.wg === "number" ? w.wg : Number.NaN;
-  // Genuine WebGL context unavailability (GPU process restart, tab context cap, or WebGL disabled by user)
-  // requires zero main-thread AND zero Worker WebGL/GPU evidence (positive w.wg contradicts unavailability):
-  // allow only if >=2 independent non-WebGL hardware witnesses plus SVG Bezier, Worker, & realm checks passed.
+  const wp = typeof w.wp === "number" && Number.isFinite(w.wp) ? w.wp : 0;
+  const wl = typeof w.wl === "number" && Number.isFinite(w.wl) ? w.wl : 0;
+  const hasCpuRatio = wp > 0 && wl > 0;
+  const cpuRatio = hasCpuRatio ? wl / wp : 1;
+  const workerGpuMs = typeof w.wg === "number" && Number.isFinite(w.wg) ? w.wg : Number.NaN;
+  // Require explicit 7+ element m.gl with null shader pixels so stripped/omitted m.gl stays Tier-1 hard.
   const webglUnavailable =
+    gl.length >= 7 &&
     !glClearH &&
     (!Number.isFinite(glMd) || glMd < 0) &&
     !wrStr &&
-    !String(w.wr || "") &&
+    !wWr &&
     (!Number.isFinite(glMs) || glMs < 0) &&
     (!Number.isFinite(workerGpuMs) || workerGpuMs <= 0) &&
     glPx === null &&
     glPx2 === null;
-  if (!(webglUnavailable && profile.level !== "fortress" && nonGlOk >= 2)) {
+  if (webglUnavailable && !isFortress && nonGlOk >= 2) {
+    if (profile.blockSoftwareWebgl) {
+      tier2 = pushTier2(tier2, 1, 10, 32768, "WEBGL_UNAVAILABLE");
+    }
+  } else {
     const gpuCheck = verifyWebglGpuCoherence({
       wr: wrStr,
-      workerWr: String(w.wr || ""),
+      workerWr: wWr,
       glMs,
       workerGpuMs,
       cpuRatio,
+      hasCpuRatio,
       glPx,
       glPx2,
       expectedPx: ticket.expectedGlPx,
       expectedPx2: ticket.expectedGlPx2,
       blockSoftwareWebgl: profile.blockSoftwareWebgl,
-      strictWindowsBasicDriver: profile.level === "fortress",
+      strictWindowsBasicDriver: isFortress,
       requireShaderWitness: true,
       requireGpuTiming: profile.requireGpuTiming,
       gpuTimingMaxMs: profile.gpuTimingMaxMs,
       gpuCpuContentionRatio: profile.gpuCpuContentionRatio,
       maxTimingSkewMs:
-        profile.level === "fortress"
+        isFortress
           ? Math.min(profile.maxWorkerDriftMs, 140)
           : profile.level === "strict" || profile.level === "hardened"
             ? Math.min(profile.maxWorkerDriftMs, 250)
@@ -977,39 +1047,63 @@ function evaluateBlindTelemetry(raw, ticket, ctx = {}, profileInput = null) {
       isMobile,
     });
     if (!gpuCheck.ok) {
-      const gpuVerdict = {
-        ok: false,
-        score: 14,
-        flags: 32768,
-        hard: profile.level === "fortress" || !webglUnavailable,
-        reason: `${gpuCheck.reason}(wr=${wrStr.slice(0, 28)},wwr=${String(w.wr || "").slice(0, 20)},ms=${glMs},wms=${w.wg},rat=${cpuRatio.toFixed(2)})`,
-      };
-      if (gpuVerdict.hard) return gpuVerdict;
-      deferSoft(gpuVerdict);
+      const safeWr = sanitizeLogStr(wrStr, 28);
+      const safeWwr = sanitizeLogStr(wWr, 20);
+      const msFmt = Number.isFinite(glMs) ? glMs : -1;
+      const wmsFmt = Number.isFinite(workerGpuMs) ? workerGpuMs : -1;
+      const detail = `${gpuCheck.reason}(wr=${safeWr},wwr=${safeWwr},ms=${msFmt},wms=${wmsFmt},rat=${cpuRatio.toFixed(2)})`;
+      if (isFortress || (!webglUnavailable && !gpuCheck.mild)) {
+        return hardVerdict(14, 32768, detail);
+      }
+      // Genuine WebGL-unavailable with <2 non-GL witnesses stays weight 2 (soft deny, never advisory pass);
+      // isolated mild high-end GPU timing overrun with zero CPU contention is Tier-2 weight 1.
+      const weight = webglUnavailable ? 2 : 1;
+      tier2 = pushTier2(tier2, weight, 14, 32768, detail);
     }
   }
 
-  // 8) Organic Human Kinematics (soft strike on short linear mouse flicks so real vsync monitors never IP-ban!)
+  // 8) Organic Human Kinematics (weight 2 soft denial on short linear flicks so real vsync monitors never IP-ban!)
   if (profile.requireHumanKinematics) {
     const kinCheck = verifyHumanKinematics(k, {
       requireCoalescedPointer: profile.requireCoalescedPointer,
       isChromiumDesktop: isChromium && !isMobile,
     });
     if (!kinCheck.ok) {
-      const kinVerdict = {
-        ok: false,
-        score: 8,
-        flags: 65536,
-        hard: Boolean(kinCheck.hard),
-        reason: kinCheck.reason,
-      };
-      if (kinVerdict.hard) return kinVerdict;
-      deferSoft(kinVerdict);
+      if (kinCheck.hard || isFortress) {
+        return hardVerdict(8, 65536, kinCheck.reason);
+      }
+      tier2 = pushTier2(tier2, 2, 8, 65536, kinCheck.reason);
     }
   }
 
-  if (softFailure) return softFailure;
-  return { ok: true, score: 0, flags: 0, hard: false, reason: "OK" };
+  if (tier2 === null) {
+    return { ok: true, score: 0, flags: 0, hard: false, tier: 0, reason: "OK", advisories: EMPTY_ADVISORIES };
+  }
+  const frozenAdv = Object.freeze(tier2.reasons);
+  if (tier2.points === 1) {
+    return {
+      ok: true,
+      score: tier2.score,
+      flags: tier2.flags,
+      hard: false,
+      tier: 2,
+      reason: "OK_ADVISORY",
+      advisories: frozenAdv,
+    };
+  }
+  let reason = tier2.reasons.length === 1 ? tier2.reasons[0] : tier2.reasons.join("+");
+  if (tier2.reasons.length > 1 && reason.length > 120) {
+    reason = tier2.reasons.map((r) => r.split("(")[0]).join("+");
+  }
+  return {
+    ok: false,
+    score: tier2.score,
+    flags: tier2.flags,
+    hard: false,
+    tier: 2,
+    reason,
+    advisories: frozenAdv,
+  };
 }
 
 module.exports = {

@@ -3,6 +3,22 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.4.0] - 2026-12-21
+
+### Added
+- **2-Tier Corroborated Blind Telemetry Judge (`src/polymorphic.js`, `src/polymorphic.d.ts`):** Separated deterministic Tier-1 attack proofs (immediate `hard: true, tier: 1` rejection) from noisy Tier-2 environmental heuristics (`tier: 2`, frozen `advisories: readonly string[]`) with zero per-call allocation on the clean Tier-0 hot path:
+  - Isolated weight-1 environmental hiccups (mild coherent burst overrun, mild Worker-vs-Main IPC drift, mild Worker gap spike, transient `0x0` background/prerender viewport, genuine WebGL unavailability with `>= 2` non-GL witnesses, or isolated mild high-end GPU timing spikes with proven zero CPU contention) return `{ ok: true, tier: 2, reason: "OK_ADVISORY", advisories }` on non-`fortress` profiles instead of false-positive `403` denials.
+  - Any `2+` independent Tier-2 heuristics in the same request, or weight-2 standalone soft signals (`WITNESS_INSUFFICIENT` with `anyWitnessRan`, `webglUnavailable` with `< 2` non-GL witnesses, soft kinematics), immediately corroborate into a soft denial (`ok: false, hard: false, tier: 2`).
+  - No Tier-2 finding can ever mask a Tier-1 proof evaluated later, and `fortress` mode enforces zero tolerance (every Tier-2 signal returns Tier-1 `hard: true`).
+- **Bounded Sliding Tier-2 Advisory Budget (`src/rate-limit.js`, `src/rate-limit.d.ts`):** Added `recordAdvisory({ ip, userAgent, reason, now })`, `maxAdvisoriesPerUa` (default `2`; `0` on `fortress`), `maxAdvisoriesPerIp` (default `6`, tightened to `2` after prior IP lockout or active Tier-1 hard strike; `0` on `fortress`), `advisoryWindowMs` (sliding 15-minute window clamped to `[1000, windowMs]`), `uaAdvisories` / `ipAdvisories` on `check()`, and `totalAdvisories` on `stats()`. Advisory counts decay strictly by time (never reset by `recordSuccess`), trigger dynamic PoW step-up (`uaAdvisories > 0 || ipAdvisories >= 2`), reject clients with active strikes or prior lockouts, escalate budget exhaustion directly to soft strikes/lockout, and stay strictly in-memory (zero disk persistence overhead) with tier-preserving eviction in `pruneMap` so advisory churn never evicts multi-day `tier > 0` repeat-offender records.
+
+### Security
+- **Cross-Platform Spoofing & Bypass Hardening (`src/polymorphic.js`, `src/rate-limit.js`):**
+  - Added iOS and Android coherence checks to `OS_PLATFORM_LIE` and `GPU_OS_LIE` (inspecting both main-thread `m.gl[2]` and Worker-sealed `w.wr`), disabled mobile bridge exemptions on `fortress`, required 7-element `m.if` on `fortress`, and rejected zero-PoW (`difficulty === 0`) ticket rebinding in `consumeScript`.
+  - Hardened WebGL GPU coherence (`WEBGL_SW_CPU_CONTENTION` checked before `WEBGL_GPU_TIMING_LIE`, missing/starved `wp`/`wl` failing closed, stripped main-thread renderer failing `WEBGL_WORKER_RENDERER_MISMATCH`, and `webglUnavailable` requiring explicit 7-element `m.gl` with `null` shader pixels).
+  - Hardened timing & geometry bounds (symmetric `Math.max(wt, mt)` burst checks, positive `m.dt` required for `clocksAgree`, unconditional negative dimension & desktop `sw === 0 || sh === 0` rejection, asymmetric `ow === 0 !== oh === 0` rejection, and scoped Firefox RFP check).
+  - Hardened `createTrialRateLimiter` against `NaN`/`Infinity`/negative timestamps (fail-closed without mutating active bans), blank-string/boolean/object `posInt` coercion, null option objects, control-character/CRLF log injection in telemetry reasons, and `null`/non-number `anyWitnessRan` coercion.
+
 ## [2.3.4] - 2026-12-20
 
 ### Fixed

@@ -238,8 +238,9 @@ function resolveHardnessProfile(level = "standard", overrides = {}) {
     ["abandonedScriptThreshold", 1, 1_000],
   ];
   for (const [k, lo, hi] of intSpecs) {
-    if (ov[k] !== undefined && ov[k] !== null && Number.isFinite(Number(ov[k]))) {
-      merged[k] = Math.max(lo, Math.min(hi, Math.floor(Number(ov[k]))));
+    const v = ov[k];
+    if (v !== undefined && v !== null && typeof v !== "boolean" && typeof v !== "object" && !(typeof v === "string" && v.trim() === "") && Number.isFinite(Number(v))) {
+      merged[k] = Math.max(lo, Math.min(hi, Math.floor(Number(v))));
     }
   }
   if (ov.gpuCpuContentionRatio !== undefined && Number.isFinite(Number(ov.gpuCpuContentionRatio))) {
@@ -362,10 +363,21 @@ function hashUaKey(ua) {
 }
 
 function posInt(val, fallback, min = 1, max = Number.MAX_SAFE_INTEGER) {
-  if (val === undefined || val === null) return fallback;
+  if (val === undefined || val === null || typeof val === "boolean" || typeof val === "object") return fallback;
+  if (typeof val === "string" && val.trim() === "") return fallback;
   const n = Number(val);
   if (!Number.isFinite(n) || n < min) return fallback;
   return Math.min(max, Math.floor(n));
+}
+
+function isValidNow(n) {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0;
+}
+
+function sanitizeReason(raw, fallback, maxLen = 120) {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").trim();
+  return cleaned ? cleaned.slice(0, maxLen) : fallback;
 }
 
 function computeDynamicPowBits(baseBits, strikes = 0, { stepBits = 2, maxBits = 20 } = {}) {
@@ -378,7 +390,7 @@ function computeDynamicPowBits(baseBits, strikes = 0, { stepBits = 2, maxBits = 
   if (base <= 0) return 0;
   const s = Math.max(0, Math.floor(Number(strikes) || 0));
   const step = Math.max(0, Math.floor(Number(stepBits) || 0));
-  const cap = Math.max(base, Math.min(24, Math.floor(Number(maxBits) || 20)));
+  const cap = Math.max(base, posInt(maxBits, 20, 0, 24));
   return Math.min(cap, base + s * step);
 }
 
@@ -394,7 +406,8 @@ function computeDynamicPowBits(baseBits, strikes = 0, { stepBits = 2, maxBits = 
  *   6. Atomic disk persistence (`persistPath` / `banStorePath`, mode `0600`) across restarts,
  *   7. Dynamic PoW difficulty escalation & bounded O(1)-pruned LRU maps.
  */
-function createTrialRateLimiter(options = {}) {
+function createTrialRateLimiter(rawOptions = {}) {
+  const options = rawOptions && typeof rawOptions === "object" ? rawOptions : {};
   const hp = options.hardness ? resolveHardnessProfile(options.hardness) : null;
 
   const windowMs = posInt(options.windowMs, hp ? hp.windowMs : 10 * 60_000, 1_000);
@@ -412,6 +425,13 @@ function createTrialRateLimiter(options = {}) {
   const maxEntries = posInt(options.maxEntries, 20_000, 64, 500_000);
   const powStepBits = posInt(options.powStepBits, hp ? hp.powStepBits : 2, 0, 8);
   const maxPowBits = posInt(options.maxPowBits, hp ? hp.maxPowBits : 20, 0, 24);
+  const defaultMaxUaAdv = hp && hp.level === "fortress" ? 0 : 2;
+  const defaultMaxIpAdv = hp && hp.level === "fortress" ? 0 : 6;
+  const maxAdvisoriesPerUa = posInt(options.maxAdvisoriesPerUa, defaultMaxUaAdv, 0, 100);
+  const maxAdvisoriesPerIp = posInt(options.maxAdvisoriesPerIp, defaultMaxIpAdv, 0, 1_000);
+  const defaultAdvWindowMs = Math.min(windowMs, 15 * 60_000);
+  const advWinParsed = posInt(options.advisoryWindowMs, -1, 0, windowMs);
+  const advisoryWindowMs = advWinParsed >= 0 ? Math.max(1_000, advWinParsed) : defaultAdvWindowMs;
   const onLockout = typeof options.onLockout === "function" ? options.onLockout : null;
   const persistPath =
     typeof options.persistPath === "string" && options.persistPath.trim()
@@ -431,16 +451,17 @@ function createTrialRateLimiter(options = {}) {
     schedule = Object.freeze([b, Math.min(maxL, b * 2), Math.min(maxL, b * 4), maxL]);
   }
 
-  // Insertion-ordered Maps for O(1) expired head pruning
-  const uaState = new Map();      // key: `${ip}|${uaHash}` -> { strikes, trials, tier, exp }
+  // Insertion-ordered Maps for bounded O(1)-amortized pruning
+  const uaState = new Map();      // key: `${ip}|${uaHash}` -> { strikes, trials, tier, exp, trialExp, advisories, advisoryExp }
   const uaBans = new Map();       // key: `${ip}|${uaHash}` -> { exp, tier, reason }
-  const ipState = new Map();      // key: ip -> { hardStrikes, trials, tier, exp }
+  const ipState = new Map();      // key: ip -> { hardStrikes, trials, tier, exp, trialExp, advisories, advisoryExp }
   const ipBans = new Map();       // key: ip -> { exp, tier, reason, hits }
   const subnetOffenders = new Map(); // key: subnet -> { ips: Set<string>, tier, exp }
   const subnetBans = new Map();   // key: subnet -> { exp, tier, reason }
 
   let totalFailures = 0;
   let totalProbes = 0;
+  let totalAdvisories = 0;
   let totalLockouts = 0;
   let persistTimer = null;
   let dirty = false;
@@ -453,7 +474,14 @@ function createTrialRateLimiter(options = {}) {
     const outIpBans = [];
     for (const [k, v] of ipBans) if (v && v.exp > now) outIpBans.push([k, v]);
     const outIpState = [];
-    for (const [k, v] of ipState) if (v && v.exp > now && (v.tier > 0 || v.hardStrikes > 0)) outIpState.push([k, v]);
+    for (const [k, v] of ipState) {
+      if (v && v.exp > now && (v.tier > 0 || v.hardStrikes > 0)) {
+        outIpState.push([
+          k,
+          { hardStrikes: v.hardStrikes, trials: v.trials, tier: v.tier, exp: v.exp, trialExp: v.trialExp },
+        ]);
+      }
+    }
     const outSubBans = [];
     for (const [k, v] of subnetBans) if (v && v.exp > now) outSubBans.push([k, v]);
     const outSubOff = [];
@@ -482,7 +510,8 @@ function createTrialRateLimiter(options = {}) {
     if (typeof persistTimer.unref === "function") persistTimer.unref();
   }
 
-  function flush(now = Date.now()) {
+  function flush(rawNow = Date.now()) {
+    const now = isValidNow(rawNow) ? rawNow : Date.now();
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = null;
@@ -589,6 +618,8 @@ function createTrialRateLimiter(options = {}) {
                   tier: Math.max(prev ? prev.tier : 0, posInt(item[1].tier, 0, 0, 100)),
                   exp: Math.max(prev ? prev.exp : 0, exp),
                   trialExp: Math.max(prev ? prev.trialExp : 0, trialExp),
+                  advisories: 0,
+                  advisoryExp: 0,
                 });
               }
             }
@@ -679,16 +710,32 @@ function createTrialRateLimiter(options = {}) {
     return true;
   }
 
-  function pruneMap(map, now) {
-    if (map.size < maxEntries) return;
+  function pruneMap(map, now, incomingKey = null) {
+    if ((incomingKey !== null && map.has(incomingKey)) || map.size < maxEntries) return;
     reclaimExpired(map, now);
-    if (map.size >= maxEntries) {
-      const drop = map.size - Math.floor(maxEntries * 0.85);
-      let n = 0;
-      for (const k of map.keys()) {
+    if (map.size < maxEntries) return;
+    let drop = map.size - Math.floor(maxEntries * 0.85);
+    // Pass 1: evict ephemeral advisory-only entries before any strike/tier repeat-offender memory
+    for (const [k, v] of map) {
+      if (drop <= 0) return;
+      if ((v.tier || 0) === 0 && (v.hardStrikes || 0) === 0 && (v.strikes || 0) === 0) {
         map.delete(k);
-        if (++n >= drop) break;
+        drop -= 1;
       }
+    }
+    // Pass 2: evict remaining tier === 0 entries before multi-day repeat-offender records
+    for (const [k, v] of map) {
+      if (drop <= 0) return;
+      if ((v.tier || 0) === 0) {
+        map.delete(k);
+        drop -= 1;
+      }
+    }
+    // Pass 3: fallback oldest entries if entire map is tier > 0
+    for (const k of map.keys()) {
+      if (drop <= 0) return;
+      map.delete(k);
+      drop -= 1;
     }
   }
 
@@ -703,7 +750,25 @@ function createTrialRateLimiter(options = {}) {
     return { normIp, uaHash, uaKey: `${normIp}|${uaHash}`, subnet };
   }
 
-  function check({ ip = "127.0.0.1", userAgent = "", now = Date.now(), recordHit = false } = {}) {
+  function check(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const { ip = "127.0.0.1", userAgent = "", now = Date.now(), recordHit = false } = opts;
+    if (!isValidNow(now)) {
+      return {
+        allowed: false,
+        blocked: true,
+        scope: "none",
+        retryAfterMs: 0,
+        tier: 0,
+        reason: "INVALID_TIMESTAMP",
+        uaStrikes: 0,
+        uaAdvisories: 0,
+        ipStrikes: 0,
+        ipAdvisories: 0,
+        extraPowBits: 0,
+        tarpitMs,
+      };
+    }
     const { normIp, uaKey, subnet } = keysFor(ip, userAgent);
     const ipBan = ipBans.get(normIp);
     if (ipBan) {
@@ -726,7 +791,9 @@ function createTrialRateLimiter(options = {}) {
           tier: ipBan.tier,
           reason: ipBan.reason || "IP_TRIAL_LOCKOUT",
           uaStrikes: 0,
+          uaAdvisories: 0,
           ipStrikes: (ipState.get(normIp)?.trials || 0),
+          ipAdvisories: 0,
           extraPowBits: 0,
           tarpitMs,
         };
@@ -747,7 +814,9 @@ function createTrialRateLimiter(options = {}) {
             tier: sBan.tier,
             reason: sBan.reason || "SUBNET_QUARANTINE",
             uaStrikes: 0,
+            uaAdvisories: 0,
             ipStrikes: (ipState.get(normIp)?.trials || 0),
+            ipAdvisories: 0,
             extraPowBits: 0,
             tarpitMs,
           };
@@ -768,7 +837,9 @@ function createTrialRateLimiter(options = {}) {
           tier: uaBan.tier,
           reason: uaBan.reason || "UA_TRIAL_LOCKOUT",
           uaStrikes: (uaState.get(uaKey)?.strikes || 0),
+          uaAdvisories: 0,
           ipStrikes: (ipState.get(normIp)?.trials || 0),
+          ipAdvisories: 0,
           extraPowBits: 0,
           tarpitMs,
         };
@@ -780,11 +851,13 @@ function createTrialRateLimiter(options = {}) {
     const uaTrialAlive = Boolean(uRec && (uRec.trialExp ?? uRec.exp) > now);
     const uaStrikes = uaTrialAlive ? uRec.strikes : 0;
     const uaTier = uRec && uRec.exp > now ? uRec.tier : 0;
+    const uaAdvisories = uRec && (uRec.advisoryExp ?? 0) > now ? (uRec.advisories || 0) : 0;
     const iRec = ipState.get(normIp);
     const ipTrialAlive = Boolean(iRec && (iRec.trialExp ?? iRec.exp) > now);
     const ipTrials = ipTrialAlive ? iRec.trials : 0;
     const ipTier = iRec && iRec.exp > now ? iRec.tier : 0;
-    const effLevel = Math.max(uaStrikes, uaTier, ipTier);
+    const ipAdvisories = iRec && (iRec.advisoryExp ?? 0) > now ? (iRec.advisories || 0) : 0;
+    const effLevel = Math.max(uaStrikes, uaTier, ipTier) + (uaAdvisories > 0 || ipAdvisories >= 2 ? 1 : 0);
     const extraPowBits =
       effLevel > 0
         ? effLevel * powStepBits
@@ -800,7 +873,9 @@ function createTrialRateLimiter(options = {}) {
       tier: Math.max(uaTier, ipTier),
       reason: "",
       uaStrikes,
+      uaAdvisories,
       ipStrikes: ipTrials,
+      ipAdvisories,
       extraPowBits,
       tarpitMs: 0,
     };
@@ -822,36 +897,37 @@ function createTrialRateLimiter(options = {}) {
     }
   }
 
-  function recordFailure({
-    ip = "127.0.0.1",
-    userAgent = "",
-    weight,
-    hard = false,
-    reason = "TRIAL_FAILED",
-    now = Date.now(),
-  } = {}) {
+  function recordFailureWithKeys(keys, { weight, hard = false, reason = "TRIAL_FAILED", now = Date.now() }) {
+    const ts = isValidNow(now) ? now : Date.now();
+    const cleanReason = sanitizeReason(reason, "TRIAL_FAILED", 120);
     totalFailures += 1;
-    const { normIp, uaHash, uaKey, subnet } = keysFor(ip, userAgent);
-    pruneMap(uaState, now);
-    pruneMap(ipState, now);
-    pruneMap(subnetOffenders, now);
-    maybeReclaimBans(now);
+    const { normIp, uaHash, uaKey, subnet } = keys;
+    pruneMap(uaState, ts, uaKey);
+    pruneMap(ipState, ts, normIp);
+    if (subnet) pruneMap(subnetOffenders, ts, subnet);
+    maybeReclaimBans(ts);
 
     const w = posInt(weight, hard ? 2 : 1, 1, 100);
 
     const prevU = uaState.get(uaKey);
-    const activeUTier = Boolean(prevU && prevU.exp > now);
-    const activeUTrial = Boolean(prevU && (prevU.trialExp ?? prevU.exp) > now);
+    const activeUTier = Boolean(prevU && prevU.exp > ts);
+    const activeUTrial = Boolean(prevU && (prevU.trialExp ?? prevU.exp) > ts);
+    const activeUAdv = Boolean(prevU && (prevU.advisoryExp ?? 0) > ts);
     let nextUaStrikes = (activeUTrial ? prevU.strikes : 0) + w;
     let nextUaTrials = (activeUTrial ? prevU.trials : 0) + 1;
     let nextUaTier = activeUTier ? prevU.tier : 0;
+    let nextUaAdv = activeUAdv ? (prevU.advisories || 0) : 0;
+    let nextUaAdvExp = activeUAdv ? prevU.advisoryExp : 0;
 
     const prevI = ipState.get(normIp);
-    const activeITier = Boolean(prevI && prevI.exp > now);
-    const activeITrial = Boolean(prevI && (prevI.trialExp ?? prevI.exp) > now);
+    const activeITier = Boolean(prevI && prevI.exp > ts);
+    const activeITrial = Boolean(prevI && (prevI.trialExp ?? prevI.exp) > ts);
+    const activeIAdv = Boolean(prevI && (prevI.advisoryExp ?? 0) > ts);
     let nextIpHard = (activeITrial ? prevI.hardStrikes : 0) + (hard ? 1 : 0);
     let nextIpTrials = (activeITrial ? prevI.trials : 0) + 1;
     let nextIpTier = activeITier ? prevI.tier : 0;
+    let nextIpAdv = activeIAdv ? (prevI.advisories || 0) : 0;
+    let nextIpAdvExp = activeIAdv ? prevI.advisoryExp : 0;
 
     let blocked = false;
     let scope = "none";
@@ -866,35 +942,39 @@ function createTrialRateLimiter(options = {}) {
     // escalates immediately to the next UA lockout tier.
     // Counters are cleared for the locked-out scope while `tier` is retained as long-term memory.
     if (nextIpHard >= ipHardThreshold || nextIpTrials >= maxTrialsPerWindow || (hard && nextIpTier > 0)) {
-      nextIpTier += 1;
+      nextIpTier = Math.min(100, nextIpTier + 1);
       lockoutMs = lockoutDurationForTier(nextIpTier);
-      ensureBanCapacity(ipBans, normIp, now);
+      ensureBanCapacity(ipBans, normIp, ts);
       ipBans.delete(normIp);
-      ipBans.set(normIp, { exp: now + lockoutMs, tier: nextIpTier, reason, hits: 0 });
+      ipBans.set(normIp, { exp: ts + lockoutMs, tier: nextIpTier, reason: cleanReason, hits: 0 });
       blocked = true;
       scope = "ip";
       tier = nextIpTier;
       totalLockouts += 1;
       nextIpHard = 0;
       nextIpTrials = 0;
+      nextIpAdv = 0;
+      nextIpAdvExp = 0;
       nextUaStrikes = 0;
       nextUaTrials = 0;
+      nextUaAdv = 0;
+      nextUaAdvExp = 0;
 
       if (subnetHardThreshold > 0 && subnet && hard) {
         const prevS = subnetOffenders.get(subnet);
-        const sRec = prevS && prevS.exp > now
+        const sRec = prevS && prevS.exp > ts
           ? prevS
-          : { ips: new Set(), tier: prevS && prevS.exp > now ? prevS.tier : 0, exp: now + windowMs };
+          : { ips: new Set(), tier: prevS && prevS.exp > ts ? prevS.tier : 0, exp: ts + windowMs };
         if (sRec.ips.size < MAX_SUBNET_IPS) sRec.ips.add(normIp);
-        sRec.exp = now + Math.max(windowMs, lockoutMs * 2);
+        sRec.exp = ts + Math.max(windowMs, lockoutMs * 2);
         subnetOffenders.delete(subnet);
         subnetOffenders.set(subnet, sRec);
         if (sRec.ips.size >= subnetHardThreshold) {
           sRec.tier = Math.min(100, sRec.tier + 1);
           const sLock = lockoutDurationForTier(sRec.tier);
-          ensureBanCapacity(subnetBans, subnet, now);
+          ensureBanCapacity(subnetBans, subnet, ts);
           subnetBans.delete(subnet);
-          subnetBans.set(subnet, { exp: now + sLock, tier: sRec.tier, reason: `SUBNET:${reason}` });
+          subnetBans.set(subnet, { exp: ts + sLock, tier: sRec.tier, reason: `SUBNET:${cleanReason}`.slice(0, 120) });
           scope = "subnet";
           tier = sRec.tier;
           lockoutMs = Math.max(lockoutMs, sLock);
@@ -902,26 +982,44 @@ function createTrialRateLimiter(options = {}) {
       }
       schedulePersist();
     } else if (nextUaStrikes >= uaLockoutThreshold || nextUaTier > 0) {
-      nextUaTier += 1;
+      nextUaTier = Math.min(100, nextUaTier + 1);
       lockoutMs = lockoutDurationForTier(nextUaTier);
-      ensureBanCapacity(uaBans, uaKey, now);
+      ensureBanCapacity(uaBans, uaKey, ts);
       uaBans.delete(uaKey);
-      uaBans.set(uaKey, { exp: now + lockoutMs, tier: nextUaTier, reason });
+      uaBans.set(uaKey, { exp: ts + lockoutMs, tier: nextUaTier, reason: cleanReason });
       blocked = true;
       scope = "ua";
       tier = nextUaTier;
       totalLockouts += 1;
       nextUaStrikes = 0;
       nextUaTrials = 0;
+      nextUaAdv = 0;
+      nextUaAdvExp = 0;
     }
 
     const stateTtl = Math.max(windowMs, lockoutMs * 2);
     const ipStateTtl = Math.max(stateTtl, nextIpTier > 0 ? banMemoryMs : windowMs);
-    const trialExp = now + windowMs;
+    const trialExp = ts + windowMs;
     uaState.delete(uaKey);
-    uaState.set(uaKey, { strikes: nextUaStrikes, trials: nextUaTrials, tier: nextUaTier, exp: now + stateTtl, trialExp });
+    uaState.set(uaKey, {
+      strikes: nextUaStrikes,
+      trials: nextUaTrials,
+      tier: nextUaTier,
+      exp: Math.max(ts + stateTtl, nextUaAdvExp),
+      trialExp,
+      advisories: nextUaAdv,
+      advisoryExp: nextUaAdvExp,
+    });
     ipState.delete(normIp);
-    ipState.set(normIp, { hardStrikes: nextIpHard, trials: nextIpTrials, tier: nextIpTier, exp: now + ipStateTtl, trialExp });
+    ipState.set(normIp, {
+      hardStrikes: nextIpHard,
+      trials: nextIpTrials,
+      tier: nextIpTier,
+      exp: Math.max(ts + ipStateTtl, nextIpAdvExp),
+      trialExp,
+      advisories: nextIpAdv,
+      advisoryExp: nextIpAdvExp,
+    });
     if (nextIpTier > 0 || hard) schedulePersist();
 
     if (blocked && onLockout) {
@@ -933,7 +1031,7 @@ function createTrialRateLimiter(options = {}) {
           scope,
           tier,
           lockoutMs,
-          reason,
+          reason: cleanReason,
           uaStrikes: reportedUaStrikes,
           ipStrikes: reportedIpTrials,
         });
@@ -952,7 +1050,127 @@ function createTrialRateLimiter(options = {}) {
     };
   }
 
-  function recordProbe({ ip = "127.0.0.1", userAgent = "", path: reqPath = "", reason = "PROBE_DETECTED", hard = false, now = Date.now() } = {}) {
+  function recordFailure(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const {
+      ip = "127.0.0.1",
+      userAgent = "",
+      weight,
+      hard = false,
+      reason = "TRIAL_FAILED",
+      now = Date.now(),
+    } = opts;
+    return recordFailureWithKeys(keysFor(ip, userAgent), { weight, hard, reason, now });
+  }
+
+  function recordAdvisory(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const { ip = "127.0.0.1", userAgent = "", reason = "TIER2_ADVISORY", now = Date.now() } = opts;
+    if (!isValidNow(now)) {
+      return { allowed: false, exceeded: true, blocked: true, scope: "none", uaAdvisories: 0, ipAdvisories: 0 };
+    }
+    const keys = keysFor(ip, userAgent);
+    const { normIp, uaKey, subnet } = keys;
+    const activeIpBan = ipBans.get(normIp);
+    if (activeIpBan && activeIpBan.exp > now) {
+      return { allowed: false, exceeded: true, blocked: true, scope: "ip", uaAdvisories: 0, ipAdvisories: 0 };
+    }
+    if (subnet) {
+      const activeSubBan = subnetBans.get(subnet);
+      if (activeSubBan && activeSubBan.exp > now) {
+        return { allowed: false, exceeded: true, blocked: true, scope: "subnet", uaAdvisories: 0, ipAdvisories: 0 };
+      }
+    }
+    const activeUaBan = uaBans.get(uaKey);
+    if (activeUaBan && activeUaBan.exp > now) {
+      return { allowed: false, exceeded: true, blocked: true, scope: "ua", uaAdvisories: 0, ipAdvisories: 0 };
+    }
+
+    totalAdvisories += 1;
+
+    const prevU = uaState.get(uaKey);
+    const activeUStrikes = prevU && (prevU.trialExp ?? prevU.exp) > now ? prevU.strikes : 0;
+    const activeUTier = prevU && prevU.exp > now ? prevU.tier : 0;
+    const prevUAdv = prevU && (prevU.advisoryExp ?? 0) > now ? (prevU.advisories || 0) : 0;
+    const nextUAdv = prevUAdv + 1;
+
+    const prevI = ipState.get(normIp);
+    const activeIHard = prevI && (prevI.trialExp ?? prevI.exp) > now ? prevI.hardStrikes : 0;
+    const activeITier = prevI && prevI.exp > now ? prevI.tier : 0;
+    const prevIAdv = prevI && (prevI.advisoryExp ?? 0) > now ? (prevI.advisories || 0) : 0;
+    const nextIAdv = prevIAdv + 1;
+
+    const effMaxIpAdv =
+      maxAdvisoriesPerIp === 0
+        ? 0
+        : activeITier > 0 || activeIHard > 0
+          ? Math.min(2, maxAdvisoriesPerIp)
+          : maxAdvisoriesPerIp;
+
+    if (
+      maxAdvisoriesPerUa === 0 ||
+      activeUStrikes > 0 ||
+      activeUTier > 0 ||
+      nextUAdv > maxAdvisoriesPerUa ||
+      nextIAdv > effMaxIpAdv
+    ) {
+      const cleanR = sanitizeReason(reason, "TIER2_ADVISORY", 96);
+      const failure = recordFailureWithKeys(keys, {
+        weight: 1,
+        hard: false,
+        reason: `ADVISORY_BUDGET:${cleanR}`,
+        now,
+      });
+      return {
+        allowed: false,
+        exceeded: true,
+        blocked: failure.blocked,
+        scope: failure.scope,
+        uaAdvisories: nextUAdv,
+        ipAdvisories: nextIAdv,
+        failure,
+      };
+    }
+
+    pruneMap(uaState, now, uaKey);
+    pruneMap(ipState, now, normIp);
+    const advExp = now + advisoryWindowMs;
+    const prevUAlive = Boolean(prevU && (prevU.trialExp ?? prevU.exp) > now);
+    uaState.delete(uaKey);
+    uaState.set(uaKey, {
+      strikes: prevUAlive ? prevU.strikes : 0,
+      trials: prevUAlive ? prevU.trials : 0,
+      tier: prevU && prevU.exp > now ? prevU.tier : 0,
+      exp: Math.max(prevU ? prevU.exp : 0, advExp),
+      trialExp: prevUAlive ? (prevU.trialExp ?? prevU.exp) : 0,
+      advisories: nextUAdv,
+      advisoryExp: advExp,
+    });
+    const prevIAlive = Boolean(prevI && (prevI.trialExp ?? prevI.exp) > now);
+    ipState.delete(normIp);
+    ipState.set(normIp, {
+      hardStrikes: prevIAlive ? prevI.hardStrikes : 0,
+      trials: prevIAlive ? prevI.trials : 0,
+      tier: prevI && prevI.exp > now ? prevI.tier : 0,
+      exp: Math.max(prevI ? prevI.exp : 0, advExp),
+      trialExp: prevIAlive ? (prevI.trialExp ?? prevI.exp) : 0,
+      advisories: nextIAdv,
+      advisoryExp: advExp,
+    });
+
+    return {
+      allowed: true,
+      exceeded: false,
+      blocked: false,
+      scope: "none",
+      uaAdvisories: nextUAdv,
+      ipAdvisories: nextIAdv,
+    };
+  }
+
+  function recordProbe(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const { ip = "127.0.0.1", userAgent = "", path: reqPath = "", reason = "PROBE_DETECTED", hard = false, now = Date.now() } = opts;
     totalProbes += 1;
     return recordFailure({
       ip,
@@ -964,10 +1182,19 @@ function createTrialRateLimiter(options = {}) {
     });
   }
 
-  function recordSuccess({ ip = "127.0.0.1", userAgent = "", now = Date.now() } = {}) {
-    const { uaKey } = keysFor(ip, userAgent);
+  function recordSuccess(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const { ip = "127.0.0.1", userAgent = "", now = Date.now() } = opts;
+    const ts = isValidNow(now) ? now : Date.now();
+    const { normIp, uaKey, subnet } = keysFor(ip, userAgent);
+    const activeIpBan = ipBans.get(normIp);
+    if (activeIpBan && activeIpBan.exp > ts) return false;
+    if (subnet) {
+      const activeSubBan = subnetBans.get(subnet);
+      if (activeSubBan && activeSubBan.exp > ts) return false;
+    }
     const activeBan = uaBans.get(uaKey);
-    if (activeBan && activeBan.exp > now) return false;
+    if (activeBan && activeBan.exp > ts) return false;
     const prev = uaState.get(uaKey);
     if (prev && prev.strikes > 0) {
       uaState.delete(uaKey);
@@ -976,34 +1203,40 @@ function createTrialRateLimiter(options = {}) {
     return true;
   }
 
-  function ban({ ip = "127.0.0.1", userAgent = "", subnet = "", ttlMs, reason = "MANUAL_BAN", now = Date.now() } = {}) {
+  function ban(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const { ip = "127.0.0.1", userAgent = "", subnet = "", ttlMs, reason = "MANUAL_BAN", now = Date.now() } = opts;
+    const ts = isValidNow(now) ? now : Date.now();
+    const cleanReason = sanitizeReason(reason, "MANUAL_BAN", 120);
     const dur = posInt(ttlMs, lockoutDurationForTier(2), 1_000);
     if (subnet) {
       const sk = normalizePersistedSubnetKey(subnet);
-      if (!sk) return { ok: false, scope: "subnet", exp: now };
-      ensureBanCapacity(subnetBans, sk, now);
+      if (!sk) return { ok: false, scope: "subnet", exp: ts };
+      ensureBanCapacity(subnetBans, sk, ts);
       subnetBans.delete(sk);
-      subnetBans.set(sk, { exp: now + dur, tier: 1, reason });
+      subnetBans.set(sk, { exp: ts + dur, tier: 1, reason: cleanReason });
       totalLockouts += 1;
       schedulePersist();
-      return { ok: true, scope: "subnet", exp: now + dur };
+      return { ok: true, scope: "subnet", exp: ts + dur };
     }
     const { normIp, uaKey } = keysFor(ip, userAgent);
     if (userAgent) {
-      ensureBanCapacity(uaBans, uaKey, now);
+      ensureBanCapacity(uaBans, uaKey, ts);
       uaBans.delete(uaKey);
-      uaBans.set(uaKey, { exp: now + dur, tier: 1, reason });
+      uaBans.set(uaKey, { exp: ts + dur, tier: 1, reason: cleanReason });
     } else {
-      ensureBanCapacity(ipBans, normIp, now);
+      ensureBanCapacity(ipBans, normIp, ts);
       ipBans.delete(normIp);
-      ipBans.set(normIp, { exp: now + dur, tier: 1, reason, hits: 0 });
+      ipBans.set(normIp, { exp: ts + dur, tier: 1, reason: cleanReason, hits: 0 });
       schedulePersist();
     }
     totalLockouts += 1;
-    return { ok: true, scope: userAgent ? "ua" : "ip", exp: now + dur };
+    return { ok: true, scope: userAgent ? "ua" : "ip", exp: ts + dur };
   }
 
-  function unban({ ip = "127.0.0.1", userAgent = "", subnet = "" } = {}) {
+  function unban(rawOpts = {}) {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const { ip = "127.0.0.1", userAgent = "", subnet = "" } = opts;
     if (subnet) {
       const sk = normalizePersistedSubnetKey(subnet);
       if (sk) {
@@ -1034,7 +1267,8 @@ function createTrialRateLimiter(options = {}) {
     return true;
   }
 
-  function stats(now = Date.now()) {
+  function stats(rawNow = Date.now()) {
+    const now = isValidNow(rawNow) ? rawNow : Date.now();
     let activeUaBans = 0;
     for (const [k, v] of uaBans) {
       if (v.exp > now) activeUaBans += 1;
@@ -1058,6 +1292,7 @@ function createTrialRateLimiter(options = {}) {
       trackedIps: ipState.size,
       totalFailures,
       totalProbes,
+      totalAdvisories,
       totalLockouts,
     };
   }
@@ -1071,6 +1306,7 @@ function createTrialRateLimiter(options = {}) {
     subnetBans.clear();
     totalFailures = 0;
     totalProbes = 0;
+    totalAdvisories = 0;
     totalLockouts = 0;
     schedulePersist();
   }
@@ -1084,12 +1320,16 @@ function createTrialRateLimiter(options = {}) {
     ipHardThreshold,
     maxTrialsPerWindow,
     subnetHardThreshold,
+    maxAdvisoriesPerUa,
+    maxAdvisoriesPerIp,
+    advisoryWindowMs,
     tarpitMs,
     lockoutScheduleMs: schedule,
     persistPath,
     check,
     computePowBits,
     recordFailure,
+    recordAdvisory,
     recordProbe,
     recordSuccess,
     ban,

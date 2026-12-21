@@ -215,6 +215,34 @@ jobs:
             store: { async get() { return null; }, async set() {}, async compareAndSet() { return true; }, supportsAbortSignal: true },
           });
           const js: string = buildBrowserGuardScript({ protectedPaths: ["/api", /^\/v1/] });
+          const rlAdv = root.createTrialRateLimiter({
+            hardness: "hardened",
+            maxAdvisoriesPerUa: 2,
+            maxAdvisoriesPerIp: 6,
+            advisoryWindowMs: 900_000,
+          });
+          const rlChk = rlAdv.check({ ip: "198.51.100.1", userAgent: "UA" });
+          const rlAdvRes = rlAdv.recordAdvisory({ ip: "198.51.100.1", userAgent: "UA", reason: "MILD_DRIFT" });
+          const rlStats = rlAdv.stats();
+          const advMetrics: [number, number, boolean, number] = [
+            rlChk.uaAdvisories,
+            rlChk.ipAdvisories,
+            rlAdvRes.exceeded,
+            rlStats.totalAdvisories,
+          ];
+          const gpuCoherence = root.verifyWebglGpuCoherence({
+            wr: "ANGLE (NVIDIA, RTX 4090)",
+            glMs: 180,
+            cpuRatio: 0.95,
+            hasCpuRatio: true,
+            glPx: [119, 126, 96, 255],
+          });
+          const gpuMild: boolean | undefined = gpuCoherence.mild;
+          const tStore = root.createPolymorphicTicketStore();
+          const tMint = tStore.mint({ ip: "198.51.100.1", uaHash: "u1" });
+          const teleVerdict = root.evaluateBlindTelemetry({}, tMint, { ua: "UA" }, "hardened");
+          const teleTier: 0 | 1 | 2 = teleVerdict.tier;
+          const teleAdvs: readonly string[] = teleVerdict.advisories;
           const resetFalseStore = createProxySnareMiddleware({
             mode: "strict",
             store: { async get() { return null; }, async set() {}, async setIfNotExists() { return true; }, supportsAbortSignal: false, async reset() { return true; } },
@@ -242,6 +270,7 @@ jobs:
           void pathProt; void hasOv; void preBody; void preSess; void dupHdrs; void chromeMaj; void ffMaj;
           void syntaxOk; void cleanRe; void escAttr; void stripped; void injHtml; void escJson;
           void resetFalseStore; void resetOmittedStore; void abortOnlyStore;
+          void advMetrics; void gpuMild; void teleTier; void teleAdvs;
           EOF
           npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 \
             --typeRoots "$TYPES_DIR/node_modules/@types" --types node .ci_typecheck.mts
