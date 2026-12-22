@@ -3,6 +3,13 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.5.0] - 2026-12-22
+
+### Added
+- **Read-Only Rust MCP Server (`mcp/` -> `proxysnare-mcp`):** Added an Apache-2.0, `#![forbid(unsafe_code)]`, 100% read-only Model Context Protocol stdio server supporting `MCP 2025-11-25` stateful sessions plus `2026-07-28` `server/discover` and stateless `_meta` parity with 5 workspace-jailed tools (`proxysnare_audit_workspace`, `proxysnare_inspect_bans`, `proxysnare_plan_deploy`, `proxysnare_triage_telemetry`, `proxysnare_triage_request`), live JS parity verification (`mcp/tests/js-parity.mjs`), end-to-end Rust integration tests (`mcp/tests/mcp_e2e.rs`), and `--allow-ban-file <ABS_PATH>` opt-in pinning for off-workspace ban ledgers.
+- **MCP CI, Security & Release Automation:** Added Rust MCP fmt/clippy/test/JS-parity checks in `.github/workflows/ci.yml`, `cargo-deny` audit in `.github/workflows/security.yml`, and cross-platform `proxysnare-mcp` release binaries in `.github/workflows/release.yml`, while keeping the Node.js npm package 100% zero-dependency and tarball-clean (excluding `mcp/` and `skills/`).
+- **Docs & Agent Skill Sync:** Documented `proxysnare-mcp` setup, JSON IDE config, and build prerequisites in `README.md`, `docs/PACKAGING.md`, and `skills/proxysnare/SKILL.md`.
+
 ## [2.4.0] - 2026-12-21
 
 ### Added

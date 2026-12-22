@@ -119,7 +119,17 @@ When serving guard scripts from a CDN or reverse proxy, match the `<script>` `in
   npm run build:release
   (cd dist && sha256sum -c SHA256SUMS.txt)
   ```
-- Verify the npm tarball allowlist stays clean (`packaging/` and `dist/` must not appear):
+- Verify the npm tarball allowlist stays clean (`packaging/`, `dist/`, and `mcp/` must not appear):
   ```bash
   npm pack --dry-run
   ```
+
+### Rust MCP Server (`proxysnare-mcp`)
+
+The optional read-only Rust stdio MCP server lives in `mcp/` (strictly excluded from the zero-dependency npm tarball allowlist). Build and verify it locally with Rust 1.88+:
+
+```bash
+cargo build --locked --release --manifest-path mcp/Cargo.toml
+cargo test --locked --manifest-path mcp/Cargo.toml
+node mcp/tests/js-parity.mjs
+```

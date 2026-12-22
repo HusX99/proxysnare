@@ -65,6 +65,24 @@ When mounting directly in Express (`const { createProxySnareMiddleware } = requi
 - **Separate ban persistence**: Use dedicated `--ban-file` paths per daemon (never share one file between `proxysnare` and `veilbreak`) and keep `--no-debug-headers` enabled in production.
 - **Defense in depth**: Always pair ProxySnare with server-side authentication, authorization, and standard request rate limiting (ProxySnare stops replay/tampering, not high-volume unique-request floods).
 
+## MCP Server (Read-Only Rust Stdio)
+
+Build the standalone `#![forbid(unsafe_code)]`, Apache-2.0 Rust stdio MCP server (`2025-11-25` stateful + `2026-07-28` `server/discover` & `_meta` stateless parity) from a source checkout via `cargo build --locked --release --manifest-path mcp/Cargo.toml` (produces `mcp/target/release/proxysnare-mcp`; excluded from the zero-dependency npm tarball).
+
+- **Strictly read-only tools**: `proxysnare_audit_workspace`, `proxysnare_inspect_bans`, `proxysnare_plan_deploy`, `proxysnare_triage_telemetry`, and `proxysnare_triage_request`.
+- **MCP vs CLI boundary**: Use `proxysnare-mcp` for workspace posture audits, persistent ban inspection (opt in to out-of-workspace files via `--allow-ban-file <ABS_PATH>`), deployment planning, and offline telemetry/request triage; keep long-running proxies (`protect`, `demo`) in CLI workflows and never pass `PROXYSNARE_SECRET` in MCP arguments.
+
+```json
+{
+  "mcpServers": {
+    "proxysnare": {
+      "command": "/path/to/proxysnare/mcp/target/release/proxysnare-mcp",
+      "args": ["--root", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
 ## Verification
 
 ```bash

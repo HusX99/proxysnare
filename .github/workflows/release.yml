@@ -117,9 +117,28 @@ jobs:
           grep -Fq "\"${PKG_VER}\"" bin/proxysnare.js
           grep -Fq "\"${PKG_VER}\"" src/browser-guard.js
           grep -Fq "## [${PKG_VER}] - " CHANGELOG.md
+          grep -Fq "version = \"${PKG_VER}\"" mcp/Cargo.toml
+          grep -Fq "version = \"${PKG_VER}\"" mcp/Cargo.lock
 
       - name: Run test suite
         run: npm test
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: "false"
+          workspaces: |
+            proxysnare/mcp -> target
+
+      - name: Verify Rust MCP server release build & live JS parity
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path mcp/Cargo.toml --locked --release
+          cargo build --manifest-path mcp/Cargo.toml --locked --release
+          node mcp/tests/js-parity.mjs
 
       - name: Build release bundles, verify npm allowlist, and pack npm tarball
         run: |
@@ -173,7 +192,7 @@ jobs:
           scan-ref: "proxysnare"
           format: "cyclonedx"
           output: "proxysnare/dist/proxysnare-sbom.cdx.json"
-          skip-dirs: "proxysnare/dist"
+          skip-dirs: "proxysnare/dist,proxysnare/mcp/target"
 
       - name: Verify CycloneDX SBOM and generate unified SHA256SUMS.txt
         run: |

@@ -1,0 +1,37 @@
+# cargo-deny configuration for proxysnare-mcp (Apache-2.0, zero-bloat supply chain)
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = [
+    { crate = "tokio", reason = "MCP stdio server uses zero-async std::io + std::thread for instant startup and minimal dependency footprint" },
+    { crate = "rmcp", reason = "Lean custom JSON-RPC 2.0 + MCP 2025-11-25/2026-07-28 engine avoids macro/async bloat and unmaintained transitive crates" },
+    { crate = "regex", reason = "Zero backtracking ReDoS risk; use deterministic byte/slice scanners" },
+    { crate = "reqwest", reason = "Strictly offline read-only MCP server must never make outbound network calls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

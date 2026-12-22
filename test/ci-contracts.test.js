@@ -322,6 +322,8 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   assert.ok(read("bin/proxysnare.js").includes(`"${ver}"`), "bin/proxysnare.js fallback version drift");
   assert.ok(read("src/browser-guard.js").includes(`"${ver}"`), "src/browser-guard.js fallback version drift");
   assert.ok(read("CHANGELOG.md").includes(`## [${ver}] - `), "CHANGELOG.md missing version section");
+  assert.ok(read("mcp/Cargo.toml").includes(`version = "${ver}"`), "mcp/Cargo.toml version drift");
+  assert.ok(read("mcp/Cargo.lock").includes(`version = "${ver}"`), "mcp/Cargo.lock version drift");
 });
 
 test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README exposes one-command install", () => {
@@ -473,4 +475,20 @@ test("ci.yml wires built-in Node coverage gate and ESM consumer smoke check cove
       `ci.yml ESM smoke check must import "${specifier}"`
     );
   }
+
+  const rustJob = extractJob(ci, "rust-mcp");
+  assert.match(rustJob, /cargo clippy --manifest-path mcp\/Cargo\.toml --locked --all-targets -- -D warnings/);
+  assert.match(rustJob, /node mcp\/tests\/js-parity\.mjs/);
+
+  const sec = read(".github/workflows/security.yml");
+  const rustSupply = extractJob(sec, "rust-supply-chain");
+  assert.match(rustSupply, /EmbarkStudios\/cargo-deny-action@/);
+  assert.match(rustSupply, /manifest-path:\s*mcp\/Cargo\.toml/);
+  assert.match(rustSupply, /arguments:\s*--locked --config mcp\/deny\.toml/);
+  assert.match(rustSupply, /command-arguments:\s*advisories bans licenses sources/);
+
+  assert.ok(
+    !pkg.files.some((f) => String(f).replace(/\/+$/, "") === "mcp"),
+    "mcp/ must remain excluded from npm tarball files allowlist"
+  );
 });

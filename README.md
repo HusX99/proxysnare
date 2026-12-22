@@ -156,6 +156,21 @@ npx skills add HusX99/proxysnare
 
 [View on skills.sh](https://skills.sh/husx99/proxysnare/proxysnare) &nbsp;&bull;&nbsp; [Skill Source](skills/proxysnare/SKILL.md) &nbsp;&bull;&nbsp; Full ecosystem skill: `npx skills add HusX99/vibe-slayer`
 
+### MCP Server
+
+Build the optional read-only Rust stdio MCP server from a git source checkout with Rust 1.88+ (`cargo build --locked --release --manifest-path mcp/Cargo.toml` -> `mcp/target/release/proxysnare-mcp`; `mcp/` is excluded from npm and package-manager releases) and register it in any MCP-compatible IDE or agent:
+
+```json
+{
+  "mcpServers": {
+    "proxysnare": {
+      "command": "/path/to/proxysnare/mcp/target/release/proxysnare-mcp",
+      "args": ["--root", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
 ## Documentation
 
 Protocol details, scoring rules, ban strictness schedules, and known limits live in `docs/`:

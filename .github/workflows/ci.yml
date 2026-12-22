@@ -501,3 +501,36 @@ jobs:
             git status --short >&2
             exit 1
           fi
+
+  rust-mcp:
+    name: Rust MCP Server (Linux, fmt/clippy/E2E/JS-parity)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: "false"
+          workspaces: |
+            mcp -> target
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Format, clippy, E2E red-team suite, release build, and live JS parity
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path mcp/Cargo.toml --check
+          cargo clippy --manifest-path mcp/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path mcp/Cargo.toml --locked
+          cargo build --manifest-path mcp/Cargo.toml --locked --release
+          node mcp/tests/js-parity.mjs

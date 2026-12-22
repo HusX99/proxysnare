@@ -5,3 +5,4 @@ dist/
 *.log
 bans.json
 *.bans.json
+mcp/target/
