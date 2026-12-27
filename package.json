@@ -1,7 +1,7 @@
 {
   "name": "proxysnare",
   "version": "2.5.1",
-  "description": "Zero-dependency HTTP Repeater, Intercepting Proxy, DevTools & Firecrawl defense (ECDSA-authenticated PS_ECDH_V2, SRI + guardHash integrity, PS2 signed context, adjustable security presets, and unified VeilBreak shield)",
+  "description": "Drop-in API shield for Node.js that blocks Burp, Caido, AI agents, and curl from pausing, editing, or replaying browser requests.",
   "main": "src/index.js",
   "types": "src/index.d.ts",
   "exports": {
@@ -78,6 +78,7 @@
     "repeater",
     "proxy-detection",
     "anti-replay",
+    "anti-reverse-engineering",
     "ecdh",
     "http-security",
     "middleware"

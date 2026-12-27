@@ -322,6 +322,13 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   assert.ok(read("bin/proxysnare.js").includes(`"${ver}"`), "bin/proxysnare.js fallback version drift");
   assert.ok(read("src/browser-guard.js").includes(`"${ver}"`), "src/browser-guard.js fallback version drift");
   assert.ok(read("CHANGELOG.md").includes(`## [${ver}] - `), "CHANGELOG.md missing version section");
+  const escapedVer = ver.replace(/\./g, "\\.");
+  assert.match(read("SECURITY.md"), new RegExp(`\\(\`v${escapedVer}\`\\)`), "SECURITY.md version drift");
+  const pkgVerMatches = [...read("docs/PACKAGING.md").matchAll(/^VER="([0-9]+\.[0-9]+\.[0-9]+)"$/gm)];
+  assert.ok(pkgVerMatches.length >= 2, "docs/PACKAGING.md must pin VER in download and attestation snippets");
+  for (const m of pkgVerMatches) {
+    assert.equal(m[1], ver, `docs/PACKAGING.md VER="${m[1]}" drifts from ${ver}`);
+  }
   assert.ok(read("mcp/Cargo.toml").includes(`version = "${ver}"`), "mcp/Cargo.toml version drift");
   assert.ok(read("mcp/Cargo.lock").includes(`version = "${ver}"`), "mcp/Cargo.lock version drift");
 });

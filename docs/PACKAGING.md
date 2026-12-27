@@ -28,8 +28,8 @@ npm install proxysnare
 Published for `linux/amd64` and `linux/arm64` on `ghcr.io/husx99/proxysnare` (`node:22-alpine`, non-root `node` user). Both architectures are scanned with Trivy and attested with SLSA build provenance before tag promotion:
 
 ```bash
-docker pull ghcr.io/husx99/proxysnare:latest
-docker run --rm ghcr.io/husx99/proxysnare:latest --help
+docker pull "ghcr.io/husx99/proxysnare:latest"
+docker run --rm "ghcr.io/husx99/proxysnare:latest" --help
 ```
 
 Container asset layout:
@@ -47,7 +47,11 @@ Container asset layout:
 Every release publishes `proxysnare-cli.cjs`, `proxysnare-guard.js`, `proxysnare-unified-guard.js`, `SRI.txt`, `proxysnare-<version>.tgz`, `proxysnare-sbom.cdx.json`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sigstore.json`:
 
 ```bash
-curl -fsSLO https://github.com/HusX99/proxysnare/releases/latest/download/proxysnare-cli.cjs
+VER="2.5.1"
+BASE="https://github.com/HusX99/proxysnare/releases/download/v${VER}"
+curl -fsSLO "${BASE}/proxysnare-cli.cjs"
+curl -fsSLO "${BASE}/SHA256SUMS.txt"
+sha256sum --ignore-missing -c SHA256SUMS.txt
 chmod +x proxysnare-cli.cjs
 ./proxysnare-cli.cjs --help
 ```
@@ -66,8 +70,8 @@ brew install HusX99/tap/proxysnare
 Manifest template: `packaging/scoop/proxysnare.json` (auto-synced to `HusX99/scoop-bucket` on release):
 
 ```powershell
-scoop bucket add husx99 https://github.com/HusX99/scoop-bucket
-scoop install husx99/proxysnare
+scoop bucket add husx99 "https://github.com/HusX99/scoop-bucket"
+scoop install "husx99/proxysnare"
 ```
 
 ### Arch Linux (AUR)
@@ -95,18 +99,20 @@ Verify the keyless Cosign signature on `SHA256SUMS.txt`:
 ```bash
 cosign verify-blob \
   --bundle SHA256SUMS.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/HusX99/proxysnare/\.github/workflows/release\.yml@refs/tags/v' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  --certificate-identity-regexp '^https://github\.com/HusX99/proxysnare/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 ```
 
-> Note: Always trigger manual `workflow_dispatch` releases from the release tag (`refs/tags/vX.Y.Z`) so the OIDC signer identity matches `@refs/tags/v`; for a historical release dispatched from `main`, replace `@refs/tags/v` with `@refs/heads/main`.
+> [!NOTE]
+> Always trigger manual `workflow_dispatch` releases from the release tag (`refs/tags/vX.Y.Z`) so the OIDC signer identity matches `@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$`; for a historical release dispatched from `main`, replace that suffix with `@refs/heads/main$`.
 
 Verify SLSA build provenance for GitHub Release files or the GHCR OCI image:
 
 ```bash
+VER="2.5.1"
 gh attestation verify proxysnare-cli.cjs --repo HusX99/proxysnare
-gh attestation verify oci://ghcr.io/husx99/proxysnare:latest --repo HusX99/proxysnare
+gh attestation verify "oci://ghcr.io/husx99/proxysnare:v${VER}" --repo HusX99/proxysnare
 ```
 
 When serving guard scripts from a CDN or reverse proxy, match the `<script>` `integrity` attribute against `SRI.txt`. The release CycloneDX SBOM is published alongside each tag as `proxysnare-sbom.cdx.json`.
@@ -115,21 +121,39 @@ When serving guard scripts from a CDN or reverse proxy, match the `<script>` `in
 
 - Check out the sibling `veilbreak` repo at `../veilbreak` so `proxysnare-unified-guard.js` builds cleanly (or pass `--standalone-only` when building without VeilBreak).
 - Build standalone bundles and verify checksums:
+
   ```bash
   npm run build:release
   (cd dist && sha256sum -c SHA256SUMS.txt)
   ```
+
 - Verify the npm tarball allowlist stays clean (`packaging/`, `dist/`, and `mcp/` must not appear):
+
   ```bash
   npm pack --dry-run
   ```
 
-### Rust MCP Server (`proxysnare-mcp`)
+## Rust MCP Server (`proxysnare-mcp`)
 
-The optional read-only Rust stdio MCP server lives in `mcp/` (strictly excluded from the zero-dependency npm tarball allowlist). Build and verify it locally with Rust 1.88+:
+The optional read-only Rust stdio MCP server lives in `mcp/` (excluded from the zero-dependency npm tarball and package-manager releases). Build and verify it from a git checkout with Rust 1.88+:
 
 ```bash
 cargo build --locked --release --manifest-path mcp/Cargo.toml
 cargo test --locked --manifest-path mcp/Cargo.toml
 node mcp/tests/js-parity.mjs
 ```
+
+Register `proxysnare-mcp` in any MCP-compatible IDE or agent (scoped to `--root` / `PS_MCP_ROOT`; add `--allow-ban-file <path>` to opt in to inspecting a ban file outside the workspace):
+
+```json
+{
+  "mcpServers": {
+    "proxysnare": {
+      "command": "/path/to/proxysnare/mcp/target/release/proxysnare-mcp",
+      "args": ["--root", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
+Exposed read-only tools: `proxysnare_audit_workspace`, `proxysnare_inspect_bans`, `proxysnare_plan_deploy`, `proxysnare_triage_telemetry`, and `proxysnare_triage_request`.

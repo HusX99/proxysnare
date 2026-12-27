@@ -7,6 +7,7 @@ This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is li
 
 ### Fixed
 - **Reliable README Badges (`README.md`, `test/ci-contracts.test.js`):** Replaced external `img.shields.io` README badges (which intermittently failed with GitHub `camo` `504 Gateway Timeout`) with self-hosted `assets/badges/{version,deps,license}.svg` raw URLs and GitHub's native Actions CI workflow badge, backed by contract assertions in `test/ci-contracts.test.js`.
+- **Plain-English README, Live `reverse-engineer-anything` Benchmarks & Docs Accuracy (`README.md`, `SECURITY.md`, `docs/*.md`, `package.json`):** Rewrote `README.md` with quickstart-first onboarding, a real-world wax-seal analogy, and verified live `reverse-engineer-anything` (REA) capture and replay benchmarks (`0` secrets leaked under `strict`), corrected hardness thresholds, `X-PS-Canary` header naming, CDN `sriOnPublicCache` behavior, and multi-worker `options.store` atomic + recovery contracts in `docs/architecture-and-threat-model.md`, documented all 6 CLI subcommands (`bundle`, `snippet`) in `docs/getting-started-beginners.md`, anchored the Cosign SemVer tag regex and fixed PowerShell syntax highlighting in `docs/PACKAGING.md`, and added root `SECURITY.md`.
 
 ## [2.5.0] - 2026-12-22
 
