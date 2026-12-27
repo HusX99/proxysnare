@@ -30,13 +30,25 @@
 
 </div>
 
+<details id="why-proxysnare" open>
+<summary>
+
 ## Why ProxySnare
+
+</summary>
 
 An attacker—or a **vibe reverse engineering** agent running [`reverse-engineer-anything`](https://github.com/morluto/rea)—captures one valid browser request in Burp Suite, Caido, or an attached debugger, changes `quantity: 1` to `quantity: 100`, and replays it with your user's real cookies. Standard CSRF tokens and rate limits let it straight through.
 
 **Think of ProxySnare as a tamper-evident wax seal with a ticking clock on every API request your browser sends.** Every genuine request from your app gets stamped with a fresh, single-use seal bound to the exact URL and body. If anyone holds the request past its freshness window in an intercepting proxy (`15s` in `balanced`, `8s` in `strict`), edits a single byte, replays it from `curl` or Repeater, or attaches a remote debugger in `strict` mode, the seal breaks and the server returns `403`.
 
+</details>
+
+<details id="quickstart" open>
+<summary>
+
 ## Quickstart
+
+</summary>
 
 Requires **Node.js 20+** and installs with **zero external dependencies**.
 
@@ -58,7 +70,14 @@ npx proxysnare protect --target "http://127.0.0.1:3000" --port 8080 --mode "bala
 
 Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`), Docker, Homebrew, Scoop, AUR, or persistent production secrets? See [Beginner's Guide](docs/getting-started-beginners.md) and [Packaging Guide](docs/PACKAGING.md).
 
+</details>
+
+<details id="how-it-works">
+<summary>
+
 ## How it works
+
+</summary>
 
 ```mermaid
 flowchart LR
@@ -73,19 +92,22 @@ flowchart LR
 - **Zero backend changes:** Drop in front of any HTTP server as a reverse proxy with automatic HTML guard injection, or mount directly in Express.
 - **Escalating IP and subnet bans:** Five ban-escalation levels (`relaxed` to `fortress`) save repeat-offender lockouts to disk across restarts.
 
-<details>
-  <summary><strong>Full architecture diagram</strong></summary>
-  <br />
-  <p align="center">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" />
-      <img src="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" alt="ProxySnare Architecture" width="100%" />
-    </picture>
-  </p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" />
+    <img src="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" alt="ProxySnare Architecture" width="100%" />
+  </picture>
+</p>
+
 </details>
 
+<details id="modes">
+<summary>
+
 ## Modes
+
+</summary>
 
 | Mode | Recommended for | Summary |
 | :--- | :--- | :--- |
@@ -95,7 +117,14 @@ flowchart LR
 | **`paranoid`** | High-risk writes (checkout, auth) | Tightest `5s` window and requires a real user click or keypress |
 | **`off`** | Local tests | Turns all checks off |
 
+</details>
+
+<details id="benchmarks">
+<summary>
+
 ## Benchmarks
+
+</summary>
 
 ### Live `reverse-engineer-anything` (REA) capture & replay test (`v2.5.1`, `strict` mode, `rea-agents` v6.9.0, 2026-12-27)
 
@@ -122,11 +151,25 @@ Full 8-defense comparison, signal codes, and protocol details live in [`docs/arc
 > [!NOTE]
 > ProxySnare stops replay, tampering, and `curl`, but does not replace a flood rate limiter or server-side authorization and cannot stop an attacker who controls the client OS and root CA to rewrite both HTML and `guard.js`—always enforce auth, business rules, and rate limits on your server.
 
+</details>
+
+<details id="ecosystem">
+<summary>
+
 ## Ecosystem
+
+</summary>
 
 Use ProxySnare standalone, or pair it with [VibeSlayer](https://github.com/HusX99/vibe-slayer) (encrypts shipped apps, models, and files at rest) and [VeilBreak](https://github.com/HusX99/veilbreak) (blocks headless and stealth browsers silently).
 
+</details>
+
+<details id="ai-agent-skill">
+<summary>
+
 ## AI Agent Skill
+
+</summary>
 
 Install the ProxySnare skill for Claude Code, Cursor, Codex, Copilot, or Antigravity:
 
@@ -136,7 +179,14 @@ npx skills add HusX99/proxysnare
 
 [View on skills.sh](https://skills.sh/husx99/proxysnare/proxysnare) &nbsp;&bull;&nbsp; [Skill Source](skills/proxysnare/SKILL.md) &nbsp;&bull;&nbsp; Optional read-only MCP server: [Packaging Guide](docs/PACKAGING.md#rust-mcp-server-proxysnare-mcp)
 
+</details>
+
+<details id="documentation">
+<summary>
+
 ## Documentation
+
+</summary>
 
 - [Beginner's Guide](docs/getting-started-beginners.md) — Interactive demo, CLI reference, Express middleware, and production rollout checklist
 - [Architecture & Threat Model](docs/architecture-and-threat-model.md) — Handshake & signing protocol, scoring signals, unified VeilBreak shield, full benchmarks, and limits
@@ -144,8 +194,17 @@ npx skills add HusX99/proxysnare
 - [Security Policy](https://github.com/HusX99/proxysnare/blob/main/SECURITY.md) — Architecture boundaries, known limits, and vulnerability reporting
 - [Benchmark Data](benchmarks/results.json) — Raw 8-defense local HTTP benchmark results
 
+</details>
+
+<details id="license">
+<summary>
+
 ## License
 
+</summary>
+
 Apache License 2.0. See [LICENSE](LICENSE).
+
+</details>
 
 <p align="right"><a href="#top">Back to top</a></p>
