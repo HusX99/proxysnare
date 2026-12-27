@@ -50,24 +50,21 @@ An attacker—or a **vibe reverse engineering** agent running [`reverse-engineer
 
 </summary>
 
-Requires **Node.js 20+** and installs with **zero external dependencies**.
+Try the interactive demo locally (Node.js 20+):
 
 ```bash
-# Try the interactive demo locally
-npx proxysnare demo --port 8088 --mode "strict"
+npx proxysnare demo --port "8088" --mode "strict"
 ```
 
-Open `http://127.0.0.1:8088` in a regular browser with DevTools closed (or run `--mode "balanced"` while inspecting requests in Chrome DevTools).
+Open `http://127.0.0.1:8088` with DevTools closed (or run `--mode "balanced"` while inspecting requests).
 
-Drop ProxySnare in front of any existing backend app (automatically injects the browser guard into HTML pages):
+Or drop ProxySnare in front of an existing backend:
 
 ```bash
-npx proxysnare protect --target "http://127.0.0.1:3000" --port 8080 --mode "balanced" --paths "/api,/checkout"
+npx proxysnare protect --target "http://127.0.0.1:3000" --port "8080" --mode "balanced" --paths "/api,/checkout"
 ```
 
 > **Tip:** Preview any setup in plain English without starting a server: `npx proxysnare explain "block caido and burp repeater on http://localhost:3000 on port 8080"`.
-
-Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`), Docker, Homebrew, Scoop, AUR, or persistent production secrets? See [Beginner's Guide](docs/getting-started-beginners.md) and [Packaging Guide](docs/PACKAGING.md).
 
 </details>
 
@@ -86,11 +83,6 @@ Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`),
   </picture>
 </p>
 
-- **Stops repeaters and tampering:** Catches exact replays, edited request bodies, path tricks, and requests held past their freshness window in an intercepting proxy with `~0.12 ms` added median round-trip latency.
-- **No static client key to scrape:** Derives a per-session WebCrypto key that JavaScript cannot export, tamper-checked by the browser with Subresource Integrity (SRI).
-- **Zero backend changes:** Drop in front of any HTTP server as a reverse proxy with automatic HTML guard injection, or mount directly in Express.
-- **Escalating IP and subnet bans:** Five ban-escalation levels (`relaxed` to `fortress`) save repeat-offender lockouts to disk across restarts.
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-dark.svg" />
@@ -98,6 +90,8 @@ Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`),
     <img src="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" alt="ProxySnare Architecture: browser clients and intercepting proxies cross the trust boundary into ProxySnare Shield, which runs ECDH P-256 handshakes back to clients with zero wire keys, verifies single-use PS2 HMAC proofs and rotating canaries across 5s/8s/15s windows before forwarding to your API, denies active CDP and failed unified VB_HS_V3/V4 proofs before key issue, and blocks repeaters with 403 denies or 429 IP and /24 /48 lockouts" width="100%" />
   </picture>
 </p>
+
+Adds `~0.12 ms` median round-trip latency with SRI-pinned browser guard injection and zero backend code changes.
 
 </details>
 
@@ -116,6 +110,8 @@ Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`),
 | **`paranoid`** | High-risk writes (checkout, auth) | Tightest `5s` window and requires a real user click or keypress |
 | **`off`** | Local tests | Turns all checks off |
 
+See [Mode presets and HTTP status codes](docs/architecture-and-threat-model.md#2-mode-presets-and-http-status-codes) for full thresholds, freshness windows, and PoW defaults.
+
 </details>
 
 <details>
@@ -127,7 +123,7 @@ Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`),
 
 ### Live `reverse-engineer-anything` (REA) capture & replay test (`v2.5.1`, `strict` mode, `rea-agents` v6.9.0, 2026-12-27)
 
-Tested against a local web app serving a protected JSON API and `POST /api/transfer` (`strict` blocks at score `>= 4`):
+Tested against a local web app serving a protected JSON API and `POST /api/transfer`:
 
 | Attack Vector | Unprotected API | With ProxySnare (`strict`) | Secrets Leaked |
 | :--- | :--- | :--- | :-: |
@@ -143,7 +139,7 @@ Tested against a local web app serving a protected JSON API and `POST /api/trans
 | **ProxySnare (`balanced`, `15s` window)** | **`4 / 6`** *(allows `8.3s` mobile hold)* | **`0 / 2`** | **`0.198 ms`** (`4,924 req/s`) | `3.924 ms` |
 | **ProxySnare (`strict`, `8s` window)** | **`5 / 6`** *(blocks CSRF, replay, body edit, `8.3s` hold, proxy strip)* | **`0 / 2`** | **`0.199 ms`** (`4,950 req/s`) | `32.81 ms` |
 
-*Honest boundary: the 6th test (75 unique fresh requests) returns `200` because ProxySnare is not a flood rate limiter. Active remote-debugger blocking at handshake applies in `strict` and `paranoid` modes (`balanced` keeps DevTools open for developer workflows—pairing with VeilBreak via `proxysnare/unified` in `balanced` blocks multi-signal stealth browsers while keeping clean-browser DevTools allowed; use `strict` or `paranoid` to block clean-Chrome debugger attach).*
+*Honest boundary: the 6th test (75 unique fresh requests) returns `200` by design (see note below). Active remote-debugger blocking at handshake applies in `strict` and `paranoid` modes (`balanced` keeps DevTools open for developer workflows—pairing with VeilBreak via `proxysnare/unified` in `balanced` blocks multi-signal stealth browsers while keeping clean-browser DevTools allowed; use `strict` or `paranoid` to block clean-Chrome debugger attach).*
 
 Full 8-defense comparison, signal codes, and protocol details live in [`docs/architecture-and-threat-model.md`](docs/architecture-and-threat-model.md).
 
@@ -172,7 +168,7 @@ Use ProxySnare standalone, or pair it with [VibeSlayer](https://github.com/HusX9
 Install the ProxySnare skill for Claude Code, Cursor, Codex, Copilot, or Antigravity:
 
 ```bash
-npx skills add HusX99/proxysnare
+npx skills add "HusX99/proxysnare"
 ```
 
 [View on skills.sh](https://skills.sh/husx99/proxysnare/proxysnare) &nbsp;&bull;&nbsp; [Skill Source](skills/proxysnare/SKILL.md) &nbsp;&bull;&nbsp; Optional read-only MCP server: [Packaging Guide](docs/PACKAGING.md#rust-mcp-server-proxysnare-mcp)

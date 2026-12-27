@@ -323,11 +323,17 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   assert.ok(read("src/browser-guard.js").includes(`"${ver}"`), "src/browser-guard.js fallback version drift");
   assert.ok(read("CHANGELOG.md").includes(`## [${ver}] - `), "CHANGELOG.md missing version section");
   const escapedVer = ver.replace(/\./g, "\\.");
-  assert.match(read("SECURITY.md"), new RegExp(`\\(\`v${escapedVer}\`\\)`), "SECURITY.md version drift");
-  const pkgVerMatches = [...read("docs/PACKAGING.md").matchAll(/^VER="([0-9]+\.[0-9]+\.[0-9]+)"$/gm)];
+  const secVerRe = new RegExp(`\\(\`v${escapedVer}\`\\)`);
+  assert.match(read("SECURITY.md"), secVerRe, "SECURITY.md version drift");
+  assert.doesNotMatch(`(\`v${ver}0\`)`, secVerRe, "SECURITY.md version matcher must reject prefix-only matches");
+  const pkgDoc = read("docs/PACKAGING.md");
+  const pkgVerMatches = [...pkgDoc.matchAll(/^VER="([0-9]+\.[0-9]+\.[0-9]+)"$/gm)];
   assert.ok(pkgVerMatches.length >= 2, "docs/PACKAGING.md must pin VER in download and attestation snippets");
   for (const m of pkgVerMatches) {
     assert.equal(m[1], ver, `docs/PACKAGING.md VER="${m[1]}" drifts from ${ver}`);
+  }
+  for (const m of pkgDoc.matchAll(/releases\/download\/v([0-9]+\.[0-9]+\.[0-9]+)\//g)) {
+    assert.equal(m[1], ver, `docs/PACKAGING.md hardcoded release URL version ${m[1]} drifts from ${ver}`);
   }
   assert.ok(read("mcp/Cargo.toml").includes(`version = "${ver}"`), "mcp/Cargo.toml version drift");
   assert.ok(read("mcp/Cargo.lock").includes(`version = "${ver}"`), "mcp/Cargo.lock version drift");
@@ -375,7 +381,37 @@ test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README
 
   const readme = read("README.md");
   assert.match(readme, /^## AI Agent Skill$/m);
-  assert.ok(readme.includes("npx skills add HusX99/proxysnare"));
+  assert.match(readme, /npx skills add (?:"HusX99\/proxysnare"|HusX99\/proxysnare)(?:\s|$)/);
+  const assertCleanFencedCodeBlocks = (relPath, md) => {
+    let fenceChar = null;
+    let fenceLen = 0;
+    const lines = md.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!fenceChar) {
+        const open = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+        if (!open) continue;
+        const ch = open[1][0];
+        const info = open[2];
+        if (ch === "`" && info.includes("`")) continue;
+        const lang = info.trim().split(/\s+/)[0] || "";
+        assert.match(lang, /^[a-z0-9][a-z0-9_+-]*$/i, `${relPath}:${i + 1} opening fenced code block must declare a valid language`);
+        fenceChar = ch;
+        fenceLen = open[1].length;
+      } else {
+        const close = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+        if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+          fenceChar = null;
+          fenceLen = 0;
+        }
+      }
+    }
+    assert.equal(fenceChar, null, `${relPath} has an unclosed fenced code block`);
+  };
+  const docFiles = fs.readdirSync(path.join(ROOT, "docs")).filter((f) => f.endsWith(".md")).map((f) => path.join("docs", f));
+  for (const relPath of ["README.md", ...docFiles]) {
+    assertCleanFencedCodeBlocks(relPath, read(relPath));
+  }
   assert.ok(readme.includes("https://skills.sh/husx99/proxysnare/proxysnare"));
   assert.ok(readme.includes("(skills/proxysnare/SKILL.md)"));
 });

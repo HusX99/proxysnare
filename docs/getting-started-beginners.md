@@ -4,13 +4,9 @@
 
 You do not need to rewrite your backend to stop `curl`, Caido Repeater, Burp Suite Repeater, or request tampering.
 
-## 1. Try the built-in demo
+## 1. Verify replay blocking in the demo
 
-Requires Node.js 20+ (zero external dependencies):
-
-```bash
-npx proxysnare demo --port 8088 --mode "strict"
-```
+Start the interactive demo from the [README Quickstart](../README.md#quickstart) (`npx proxysnare demo --port "8088" --mode "strict"`), then test:
 
 1. Open `http://127.0.0.1:8088` in Chrome, Firefox, or Safari **with DevTools closed** (`strict` mode blocks active Chrome DevTools Protocol sessions; use `--mode "balanced"` if you want to inspect requests in Chrome DevTools).
 2. Click **Send Signed POST /api/transfer**. The browser guard signs the request automatically and gets `200 OK` (with score `0`).
@@ -19,12 +15,9 @@ npx proxysnare demo --port 8088 --mode "strict"
 
 ## 2. Protect your app using plain English
 
-Use `explain` to preview the exact command without starting a server, then switch to `ask` when you want to run it:
+Use `ask` (or `explain` to preview first) to launch from plain English:
 
 ```bash
-# Preview only (no side effects)
-npx proxysnare explain "block caido/burp repeater on http://localhost:3000 on port 8080"
-
 # Protect your app in strict mode
 npx proxysnare ask "block caido/burp repeater on http://localhost:3000 on port 8080"
 
@@ -43,10 +36,10 @@ For non-Node backends (Python/FastAPI/Django, Go, Rust, PHP, Java, .NET), leave 
 PROXYSNARE_SECRET="$(openssl rand -hex 32)" \
 npx proxysnare protect \
   --target "http://127.0.0.1:8000" \
-  --port 8080 \
+  --port "8080" \
   --mode "balanced" \
   --paths "/api,/checkout" \
-  --ban-file ./bans.json
+  --ban-file "./bans.json"
 ```
 
 On Windows PowerShell, generate a secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
@@ -95,7 +88,7 @@ To run ProxySnare and VeilBreak together as one combined script and handshake, s
 1. **Use HTTPS in production:** Browser WebCrypto (`crypto.subtle`) only runs on `https://` (or `http://localhost` / `http://127.0.0.1` for local testing).
 2. **Start in `monitor` mode:** Inspect `onDetect` logs to confirm normal browser traffic passes with `score = 0` before switching to `balanced` or `strict`.
 3. **Keep non-browser routes out of `--paths`:** Only list browser-called API routes (such as `/api/checkout,/api/account`). Leave server-to-server webhooks, native mobile APIs, and long-lived server-sent event streams (SSE) outside `protectedPaths`.
-4. **Set a persistent secret and hide debug headers:** Supply `PROXYSNARE_SECRET` (or `--secret-file`), store bans via `--ban-file` in a writable service directory, and pass `--hardness hardened --no-debug-headers` (`exposeDebugHeaders: false`) in production.
+4. **Set a persistent secret, scale safely, and hide debug headers:** Supply `PROXYSNARE_SECRET` (or `--secret-file`), store bans via `--ban-file` in a writable service directory, pass `--hardness hardened --no-debug-headers` (`exposeDebugHeaders: false`), and review [Deployment requirements](./architecture-and-threat-model.md#deployment-requirements) for multi-worker shared stores.
 5. **Pair with a rate limiter:** ProxySnare blocks replays, edits, and `curl`, not floods of unique fresh requests. Keep a normal API rate limiter enabled.
 6. **Configure `--trust-proxy` behind a reverse proxy:** Pass your proxy IP or IP range in CIDR notation (for example `--trust-proxy 127.0.0.1,10.0.0.0/8`) so client IPs resolve properly and upstream proxy headers are not penalized.
 
