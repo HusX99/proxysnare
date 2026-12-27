@@ -30,7 +30,7 @@
 
 </div>
 
-<details id="why-proxysnare" open>
+<details open>
 <summary>
 
 ## Why ProxySnare
@@ -43,7 +43,7 @@ An attacker—or a **vibe reverse engineering** agent running [`reverse-engineer
 
 </details>
 
-<details id="quickstart" open>
+<details open>
 <summary>
 
 ## Quickstart
@@ -65,14 +65,13 @@ Drop ProxySnare in front of any existing backend app (automatically injects the 
 npx proxysnare protect --target "http://127.0.0.1:3000" --port 8080 --mode "balanced" --paths "/api,/checkout"
 ```
 
-> [!TIP]
-> Preview any setup in plain English without starting a server: `npx proxysnare explain "block caido and burp repeater on http://localhost:3000 on port 8080"`.
+> **Tip:** Preview any setup in plain English without starting a server: `npx proxysnare explain "block caido and burp repeater on http://localhost:3000 on port 8080"`.
 
 Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`), Docker, Homebrew, Scoop, AUR, or persistent production secrets? See [Beginner's Guide](docs/getting-started-beginners.md) and [Packaging Guide](docs/PACKAGING.md).
 
 </details>
 
-<details id="how-it-works">
+<details>
 <summary>
 
 ## How it works
@@ -102,7 +101,7 @@ flowchart LR
 
 </details>
 
-<details id="modes">
+<details>
 <summary>
 
 ## Modes
@@ -119,7 +118,7 @@ flowchart LR
 
 </details>
 
-<details id="benchmarks">
+<details>
 <summary>
 
 ## Benchmarks
@@ -148,12 +147,11 @@ Tested against a local web app serving a protected JSON API and `POST /api/trans
 
 Full 8-defense comparison, signal codes, and protocol details live in [`docs/architecture-and-threat-model.md`](docs/architecture-and-threat-model.md).
 
-> [!NOTE]
-> ProxySnare stops replay, tampering, and `curl`, but does not replace a flood rate limiter or server-side authorization and cannot stop an attacker who controls the client OS and root CA to rewrite both HTML and `guard.js`—always enforce auth, business rules, and rate limits on your server.
+> **Note:** ProxySnare stops replay, tampering, and `curl`, but does not replace a flood rate limiter or server-side authorization and cannot stop an attacker who controls the client OS and root CA to rewrite both HTML and `guard.js`—always enforce auth, business rules, and rate limits on your server.
 
 </details>
 
-<details id="ecosystem">
+<details>
 <summary>
 
 ## Ecosystem
@@ -164,7 +162,7 @@ Use ProxySnare standalone, or pair it with [VibeSlayer](https://github.com/HusX9
 
 </details>
 
-<details id="ai-agent-skill">
+<details>
 <summary>
 
 ## AI Agent Skill
@@ -181,7 +179,7 @@ npx skills add HusX99/proxysnare
 
 </details>
 
-<details id="documentation">
+<details>
 <summary>
 
 ## Documentation
@@ -196,7 +194,7 @@ npx skills add HusX99/proxysnare
 
 </details>
 
-<details id="license">
+<details>
 <summary>
 
 ## License
