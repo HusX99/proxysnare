@@ -391,10 +391,16 @@ test("npm tarball excludes assets/, README uses raw GitHub asset URLs, and workf
   );
 
   for (const wf of [".github/workflows/ci.yml", ".github/workflows/security.yml", ".github/workflows/release.yml"]) {
+    const content = read(wf);
     assert.doesNotMatch(
-      read(wf),
+      content,
       /startsWith\(["']assets\/["']\)/,
       `${wf} npm tarball allowlist must strictly exclude assets/`
+    );
+    assert.match(
+      content,
+      /p\.startsWith\("src\/"\)\s*\|\|\s*p\.startsWith\("bin\/"\)\s*\|\|\s*p\.startsWith\("docs\/"\)/,
+      `${wf} npm tarball allowlist must strictly enumerate src/, bin/, docs/ only`
     );
   }
 
@@ -404,6 +410,8 @@ test("npm tarball excludes assets/, README uses raw GitHub asset URLs, and workf
     /\b(?:src|srcset)=["'](?:\.\/)?assets\//,
     "README.md must not use relative assets/ image URLs after removing assets/ from npm tarball"
   );
+  assert.doesNotMatch(readme, /!\[[^\]]*\]\((?:\.\/)?assets\//, "README.md must not use relative Markdown assets/ links");
+  assert.doesNotMatch(readme, /```mermaid/i, "README.md must use standalone light/dark SVGs instead of raw Mermaid blocks");
   assert.doesNotMatch(readme, /img\.shields\.io/i, "README.md must not rely on external img.shields.io badges");
   assert.ok(
     readme.includes("https://github.com/HusX99/proxysnare/actions/workflows/ci.yml/badge.svg?branch=main"),
@@ -412,6 +420,8 @@ test("npm tarball excludes assets/, README uses raw GitHub asset URLs, and workf
   for (const asset of [
     "proxysnare-hero-dark.svg",
     "proxysnare-hero-light.svg",
+    "proxysnare-flow-dark.svg",
+    "proxysnare-flow-light.svg",
     "proxysnare-arch-dark.svg",
     "proxysnare-arch-light.svg",
     "badges/version.svg",
@@ -426,6 +436,25 @@ test("npm tarball excludes assets/, README uses raw GitHub asset URLs, and workf
       readme.includes(`https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/${asset}`),
       `README.md must reference absolute raw GitHub URL for ${asset}`
     );
+  }
+  const externalSvgRefRe = /(?:https?:\/\/|\b(?:(?:xlink:)?href|src)\s*=\s*["']\s*\/\/|\burl\(\s*["']?\s*\/\/)/i;
+  assert.equal(externalSvgRefRe.test('<image href="//example.com/diagram.svg"/>'), true, "must reject scheme-relative href");
+  assert.equal(externalSvgRefRe.test('<rect style="fill:url(//example.com/grad)"/>'), true, "must reject scheme-relative CSS url()");
+  assert.equal(externalSvgRefRe.test('<rect filter="url(#psa-light-shadow)"/><use href="#local-id"/>'), false, "must allow local fragment references");
+  for (const diag of [
+    "proxysnare-flow-dark.svg",
+    "proxysnare-flow-light.svg",
+    "proxysnare-arch-dark.svg",
+    "proxysnare-arch-light.svg",
+  ]) {
+    const svg = read(`assets/${diag}`);
+    const cleaned = svg.replace(/\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"/, "");
+    assert.match(svg, /role="img"/, `${diag} must set role="img"`);
+    assert.match(svg, /<title>[^<]+<\/title>/, `${diag} must declare <title>`);
+    assert.match(svg, /aria-label="[^"]+"/, `${diag} must declare aria-label`);
+    assert.match(svg, /prefers-reduced-motion:\s*reduce/, `${diag} must include reduced-motion fallback`);
+    assert.doesNotMatch(svg, /<script|<foreignObject|@import/i, `${diag} must not contain scripts, foreignObject, or @import`);
+    assert.doesNotMatch(cleaned, externalSvgRefRe, `${diag} must not reference external or scheme-relative URLs`);
   }
 });
 

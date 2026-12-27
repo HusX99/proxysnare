@@ -78,13 +78,13 @@ Need Express middleware, combined ProxySnare + VeilBreak (`proxysnare/unified`),
 
 </summary>
 
-```mermaid
-flowchart LR
-    U["Real Browser"] --> P["ProxySnare Shield"]
-    R["Burp / Caido / AI Agents / curl"] --> P
-    P -- "Fresh single-use proof" --> B["Your Backend API"]
-    P -- "Held past window, edited, or replayed" --> X["403 (+ Repeat IP Ban)"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-flow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-flow-light.svg" />
+    <img src="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-flow-light.svg" alt="How ProxySnare works: API requests flow through ProxySnare's ECDH P-256 session handshake, signed single-use proofs, and tamper/hold checks so fresh requests reach your backend API while replays, edits, proxy holds, and lockouts receive 403 or 429" width="100%" />
+  </picture>
+</p>
 
 - **Stops repeaters and tampering:** Catches exact replays, edited request bodies, path tricks, and requests held past their freshness window in an intercepting proxy with `~0.12 ms` added median round-trip latency.
 - **No static client key to scrape:** Derives a per-session WebCrypto key that JavaScript cannot export, tamper-checked by the browser with Subresource Integrity (SRI).
@@ -95,7 +95,7 @@ flowchart LR
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" />
-    <img src="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" alt="ProxySnare Architecture" width="100%" />
+    <img src="https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/proxysnare-arch-light.svg" alt="ProxySnare Architecture: browser clients and intercepting proxies cross the trust boundary into ProxySnare Shield, which runs ECDH P-256 handshakes back to clients with zero wire keys, verifies single-use PS2 HMAC proofs and rotating canaries across 5s/8s/15s windows before forwarding to your API, denies active CDP and failed unified VB_HS_V3/V4 proofs before key issue, and blocks repeaters with 403 denies or 429 IP and /24 /48 lockouts" width="100%" />
   </picture>
 </p>
 
