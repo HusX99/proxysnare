@@ -3,6 +3,11 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.5.1] - 2026-12-27
+
+### Fixed
+- **Reliable README Badges (`README.md`, `test/ci-contracts.test.js`):** Replaced external `img.shields.io` README badges (which intermittently failed with GitHub `camo` `504 Gateway Timeout`) with self-hosted `assets/badges/{version,deps,license}.svg` raw URLs and GitHub's native Actions CI workflow badge, backed by contract assertions in `test/ci-contracts.test.js`.
+
 ## [2.5.0] - 2026-12-22
 
 ### Added

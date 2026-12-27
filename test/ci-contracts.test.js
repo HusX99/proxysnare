@@ -397,14 +397,29 @@ test("npm tarball excludes assets/, README uses raw GitHub asset URLs, and workf
     /\b(?:src|srcset)=["'](?:\.\/)?assets\//,
     "README.md must not use relative assets/ image URLs after removing assets/ from npm tarball"
   );
-  assert.match(
-    readme,
-    /https:\/\/raw\.githubusercontent\.com\/HusX99\/proxysnare\/main\/assets\/proxysnare-hero-light\.svg/
+  assert.doesNotMatch(readme, /img\.shields\.io/i, "README.md must not rely on external img.shields.io badges");
+  assert.ok(
+    readme.includes("https://github.com/HusX99/proxysnare/actions/workflows/ci.yml/badge.svg?branch=main"),
+    "README.md must use native GitHub Actions CI badge"
   );
-  assert.match(
-    readme,
-    /https:\/\/raw\.githubusercontent\.com\/HusX99\/proxysnare\/main\/assets\/proxysnare-arch-light\.svg/
-  );
+  for (const asset of [
+    "proxysnare-hero-dark.svg",
+    "proxysnare-hero-light.svg",
+    "proxysnare-arch-dark.svg",
+    "proxysnare-arch-light.svg",
+    "badges/version.svg",
+    "badges/deps.svg",
+    "badges/license.svg",
+  ]) {
+    assert.ok(
+      fs.existsSync(path.join(ROOT, "assets", asset)),
+      `Missing repository asset assets/${asset}`
+    );
+    assert.ok(
+      readme.includes(`https://raw.githubusercontent.com/HusX99/proxysnare/main/assets/${asset}`),
+      `README.md must reference absolute raw GitHub URL for ${asset}`
+    );
+  }
 });
 
 test("security.yml enforces Trivy HIGH,CRITICAL SARIF gate (ignore-unfixed) and zero-dependency assertion instead of temp-lockfile npm audit", () => {
