@@ -339,24 +339,15 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   assert.ok(read("mcp/Cargo.lock").includes(`version = "${ver}"`), "mcp/Cargo.lock version drift");
 });
 
-test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README exposes one-command install", () => {
-  const md = read("skills/proxysnare/SKILL.md").replace(/\r\n/g, "\n");
-  const fm = md.match(/^---\n([\s\S]*?)\n---\n/);
-  assert.ok(fm, "skills/proxysnare/SKILL.md must have YAML frontmatter");
-  const header = fm[1];
-  assert.match(header, /^name:\s*proxysnare$/m);
-  assert.match(header, /^license:\s*Apache-2\.0$/m);
-  const descMatch = header.match(/^description:\s*>-?\n((?:  .+\n?)+)/m);
-  assert.ok(descMatch, "SKILL.md must declare a non-empty description");
-  const descText = descMatch[1].replace(/^  /gm, "").trim();
-  assert.ok(descText.length >= 40 && descText.length <= 1024, `description length ${descText.length} out of bounds`);
-  const compatMatch = header.match(/^compatibility:\s*(.+)$/m);
-  const compatText = compatMatch ? compatMatch[1].trim() : "";
-  assert.ok(compatText.length > 0 && compatText.length <= 500, "compatibility must be 1..500 chars");
-  assert.ok(md.split("\n").length <= 220, "SKILL.md must stay concise");
-
-  const lic = read("skills/proxysnare/LICENSE");
-  assert.ok(lic.includes("Apache License") && lic.includes("Version 2.0"));
+test("Agent Skills conform to agentskills.io, stay modular, match live CLI/MCP contracts, and README exposes one-command install", () => {
+  const expectedSkills = ["proxysnare", "proxysnare-protect", "proxysnare-mcp-triage"];
+  const skillsRoot = path.join(ROOT, "skills");
+  const actualSkills = fs
+    .readdirSync(skillsRoot, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort();
+  assert.deepEqual(actualSkills, [...expectedSkills].sort(), "Modular skills directory set drift");
 
   const pkg = JSON.parse(read("package.json"));
   assert.ok(
@@ -365,23 +356,27 @@ test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README
   );
 
   const helpOut = execFileSync(process.execPath, [path.join(ROOT, "bin", "proxysnare.js"), "--help"], { encoding: "utf8" });
-  const validFlags = new Set(helpOut.match(/--[a-z][a-z0-9-]*/g) || []);
-  const bashCmds = [...md.matchAll(/```bash\n([\s\S]*?)```/g)]
-    .map((m) => m[1])
-    .join("\n")
-    .split("\n")
-    .filter((l) => !l.trim().startsWith("#"))
-    .join("\n");
-  assert.doesNotMatch(bashCmds, /(?:^|\s)--(?:secret|token|key)(?=$|\s|=)/, "SKILL.md must never pass secrets via CLI argv flags");
-  assert.doesNotMatch(bashCmds, /\bALLOW_PLAYWRIGHT\b/, "SKILL.md must never enable ALLOW_PLAYWRIGHT in commands");
-  for (const flag of new Set(bashCmds.match(/--[a-z][a-z0-9-]*/g) || [])) {
-    if (flag === "--help") continue;
-    assert.ok(validFlags.has(flag), `SKILL.md flag '${flag}' missing from live proxysnare --help`);
+  const subcommandFlags = new Map();
+  const cmdSection = helpOut.split(/^Commands:\n/m)[1]?.split(/^Environment:\n/m)[0] || "";
+  let currentSubs = [];
+  for (const rawLine of cmdSection.split("\n")) {
+    const startMatch = rawLine.match(/^\s+node bin\/proxysnare\.js\s+([a-z|]+)(.*)$/);
+    if (startMatch) {
+      currentSubs = startMatch[1].split("|");
+      for (const s of currentSubs) {
+        if (!subcommandFlags.has(s)) subcommandFlags.set(s, new Set());
+      }
+    }
+    const lineFlags = rawLine.match(/--[a-z][a-z0-9-]*/g) || [];
+    for (const s of currentSubs) {
+      for (const fl of lineFlags) subcommandFlags.get(s).add(fl);
+    }
   }
-
-  const readme = read("README.md");
-  assert.match(readme, /^## AI Agent Skill$/m);
-  assert.match(readme, /npx skills add (?:"HusX99\/proxysnare"|HusX99\/proxysnare)(?:\s|$)/);
+  const combinedDts = `${read("src/middleware.d.ts")}\n${read("src/detector.d.ts")}\n${read("src/unified.d.ts")}`;
+  const validMiddlewareKeys = new Set(
+    [...combinedDts.matchAll(/^\s{2}(?:readonly\s+)?([A-Za-z][A-Za-z0-9]*)\??:/gm)].map((m) => m[1])
+  );
+  const forbiddenMiddlewareKeys = new Set(["paths", "debugHeaders", "stealth"]);
   const assertCleanFencedCodeBlocks = (relPath, md) => {
     let fenceChar = null;
     let fenceLen = 0;
@@ -408,6 +403,91 @@ test("Agent Skill conforms to agentskills.io, matches live CLI flags, and README
     }
     assert.equal(fenceChar, null, `${relPath} has an unclosed fenced code block`);
   };
+
+  for (const name of expectedSkills) {
+    const skillDir = path.join(skillsRoot, name);
+    const md = read(`skills/${name}/SKILL.md`).replace(/\r\n/g, "\n");
+    const fm = md.match(/^---\n([\s\S]*?)\n---\n/);
+    assert.ok(fm, `skills/${name}/SKILL.md must have YAML frontmatter`);
+    const header = fm[1];
+    assert.match(header, new RegExp(`^name:\\s*${name}$`, "m"));
+    assert.match(header, /^license:\s*Apache-2\.0$/m);
+    const descMatch = header.match(/^description:\s*>-?\n((?:  .+\n?)+)/m);
+    assert.ok(descMatch, `skills/${name}/SKILL.md must declare a non-empty description`);
+    const descText = descMatch[1].replace(/^  /gm, "").trim();
+    assert.ok(descText.length >= 40 && descText.length <= 1024, `${name} description length ${descText.length} out of bounds`);
+    const compatMatch = header.match(/^compatibility:\s*(.+)$/m);
+    const compatText = compatMatch ? compatMatch[1].trim() : "";
+    assert.ok(compatText.length > 0 && compatText.length <= 500, `${name} compatibility must be 1..500 chars`);
+    assert.ok(md.split("\n").length <= 140, `skills/${name}/SKILL.md must stay modular and concise`);
+
+    const lic = read(`skills/${name}/LICENSE`);
+    assert.ok(lic.includes("Apache License") && lic.includes("Version 2.0"), `skills/${name}/LICENSE must be Apache-2.0`);
+
+    const refDir = path.join(skillDir, "references");
+    const refFiles = fs.existsSync(refDir)
+      ? fs.readdirSync(refDir).filter((f) => f.endsWith(".md")).map((f) => `skills/${name}/references/${f}`)
+      : [];
+    for (const relPath of [`skills/${name}/SKILL.md`, ...refFiles]) {
+      const content = read(relPath).replace(/\r\n/g, "\n");
+      assertCleanFencedCodeBlocks(relPath, content);
+      const bashBlocks = [...content.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
+      for (const block of bashBlocks) {
+        const joined = block.replace(/\\\n/g, " ");
+        for (const rawLine of joined.split("\n")) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith("#")) continue;
+          assert.doesNotMatch(line, /(?:^|\s)--(?:secret|token|key)(?=$|\s|=)/, `${relPath} must never pass secrets via CLI argv flags`);
+          assert.doesNotMatch(line, /\bALLOW_PLAYWRIGHT\b/, `${relPath} must never enable ALLOW_PLAYWRIGHT in commands`);
+          if (/\bproxysnare\b/.test(line)) {
+            const tokens = line.match(/"[^"]*"|'[^']*'|\S+/g) || [];
+            const psIdx = tokens.indexOf("proxysnare");
+            const sub = psIdx >= 0 ? tokens[psIdx + 1] : null;
+            for (const flag of new Set(line.match(/--[a-z][a-z0-9-]*/g) || [])) {
+              if (flag === "--help") continue;
+              const allowed = sub && !sub.startsWith("-") ? subcommandFlags.get(sub) : null;
+              assert.ok(allowed, `${relPath}: unknown proxysnare subcommand '${sub}' in '${line}'`);
+              assert.ok(allowed.has(flag), `${relPath}: flag '${flag}' invalid for 'proxysnare ${sub}'`);
+            }
+          }
+        }
+      }
+      for (const jsMatch of content.matchAll(/```(?:javascript|js)\n([\s\S]*?)```/g)) {
+        const jsBlock = jsMatch[1];
+        for (const call of jsBlock.matchAll(/create(?:ProxySnare|Unified)Middleware\s*\(\s*\{([\s\S]*?)\}\s*\)/g)) {
+          for (const keyMatch of call[1].matchAll(/^\s*([A-Za-z][A-Za-z0-9]*)\s*:/gm)) {
+            const key = keyMatch[1];
+            assert.ok(!forbiddenMiddlewareKeys.has(key), `${relPath}: invalid ignored middleware option '${key}'`);
+            assert.ok(validMiddlewareKeys.has(key), `${relPath}: middleware option '${key}' not found in TypeScript definitions`);
+          }
+        }
+      }
+      const canonSkillDir = fs.realpathSync(skillDir);
+      for (const m of content.matchAll(/\]\(([^)\s]+)\)/g)) {
+        const target = m[1].split("#")[0];
+        if (!target || /^(?:https?:|mailto:)/i.test(target)) continue;
+        assert.ok(!target.split("/").includes(".."), `${relPath} must stay self-contained without parent '..' segments`);
+        const resolved = path.resolve(path.dirname(path.join(ROOT, relPath)), target);
+        assert.ok(fs.existsSync(resolved), `${relPath} broken link '${target}'`);
+        assert.ok(fs.realpathSync(resolved).startsWith(canonSkillDir + path.sep), `${relPath} escaping link '${target}'`);
+      }
+    }
+  }
+
+  const mcpToolsSrc = read("mcp/src/tools.rs");
+  const mcpToolNames = [...new Set([...mcpToolsSrc.matchAll(/name:\s*"(proxysnare_[a-z_]+)"/g)].map((m) => m[1]))];
+  assert.ok(mcpToolNames.length >= 5, "Expected >= 5 MCP tools in mcp/src/tools.rs");
+  const mcpSkill = read("skills/proxysnare-mcp-triage/SKILL.md");
+  for (const toolName of mcpToolNames) {
+    assert.ok(mcpSkill.includes(`\`${toolName}\``), `skills/proxysnare-mcp-triage/SKILL.md missing live MCP tool \`${toolName}\``);
+  }
+
+  const readme = read("README.md");
+  assert.match(readme, /^## AI Agent Skill$/m);
+  assert.match(readme, /npx skills add (?:"HusX99\/proxysnare"|HusX99\/proxysnare)(?:\s|$)/);
+  for (const name of expectedSkills) {
+    assert.ok(readme.includes(`\`${name}\``), `README.md AI Agent Skill section must list modular skill '${name}'`);
+  }
   const docFiles = fs.readdirSync(path.join(ROOT, "docs")).filter((f) => f.endsWith(".md")).map((f) => path.join("docs", f));
   for (const relPath of ["README.md", ...docFiles]) {
     assertCleanFencedCodeBlocks(relPath, read(relPath));

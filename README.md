@@ -165,13 +165,14 @@ Use ProxySnare standalone, or pair it with [VibeSlayer](https://github.com/HusX9
 
 </summary>
 
-Install the ProxySnare skill for Claude Code, Cursor, Codex, Copilot, or Antigravity:
+Install the modular ProxySnare skills (`proxysnare`, `proxysnare-protect`, `proxysnare-mcp-triage`) for Claude Code, Cursor, Codex, Copilot, or Antigravity:
 
 ```bash
+# Install all modular skills (or pick one with --skill "proxysnare-protect")
 npx skills add "HusX99/proxysnare"
 ```
 
-[View on skills.sh](https://skills.sh/husx99/proxysnare/proxysnare) &nbsp;&bull;&nbsp; [Skill Source](skills/proxysnare/SKILL.md) &nbsp;&bull;&nbsp; Optional read-only MCP server: [Packaging Guide](docs/PACKAGING.md#rust-mcp-server-proxysnare-mcp)
+[View on skills.sh](https://skills.sh/husx99/proxysnare/proxysnare) &nbsp;&bull;&nbsp; [Skills Source](skills/proxysnare/SKILL.md) &nbsp;&bull;&nbsp; Optional read-only MCP server: [Packaging Guide](docs/PACKAGING.md#rust-mcp-server-proxysnare-mcp)
 
 </details>
 
