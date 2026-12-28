@@ -37,9 +37,9 @@
 
 </summary>
 
-An attacker—or a **vibe reverse engineering** agent running [`reverse-engineer-anything`](https://github.com/morluto/rea)—captures one valid browser request in Burp Suite, Caido, or an attached debugger, changes `quantity: 1` to `quantity: 100`, and replays it with your user's real cookies. Standard CSRF tokens and rate limits let it straight through.
+An attacker—or a **vibe reverse engineering** agent (such as [`reverse-engineer-anything`](https://github.com/morluto/rea))—captures one valid browser request with an intercepting proxy (such as Burp Suite, Caido, or mitmproxy) or an attached debugger, changes `quantity: 1` to `quantity: 100`, and replays it with your user's real cookies. Standard CSRF tokens and rate limits let it straight through.
 
-**Think of ProxySnare as a tamper-evident wax seal with a ticking clock on every API request your browser sends.** Every genuine request from your app gets stamped with a fresh, single-use seal bound to the exact URL and body. If anyone holds the request past its freshness window in an intercepting proxy (`15s` in `balanced`, `8s` in `strict`), edits a single byte, replays it from `curl` or Repeater, or attaches a remote debugger in `strict` mode, the seal breaks and the server returns `403`.
+**Think of ProxySnare as a tamper-evident wax seal with a ticking clock on every API request your browser sends.** Every genuine request from your app gets stamped with a fresh, single-use seal bound to the exact URL and body. If anyone holds the request past its freshness window in an intercepting proxy (`15s` in `balanced`, `8s` in `strict`), edits a single byte, replays it from any HTTP client or proxy repeater (such as `curl`, Burp, or Caido), or attaches a remote debugger in `strict` mode, the seal breaks and the server returns `403`.
 
 </details>
 
@@ -105,7 +105,7 @@ Adds `~0.12 ms` median round-trip latency with SRI-pinned browser guard injectio
 | Mode | Recommended for | Summary |
 | :--- | :--- | :--- |
 | **`monitor`** | First rollout | Logs detections without blocking |
-| **`balanced`** | Public & mobile apps | Blocks repeaters, edits, `curl`, and AI crawlers; mobile and DevTools safe |
+| **`balanced`** | Public & mobile apps | Blocks proxy repeaters, body edits, raw HTTP clients, and AI crawlers; mobile and DevTools safe |
 | **`strict`** *(default)* | Auth, checkout, SaaS | Tighter `8s` freshness window, active debugger/console blocking, and IP session binding |
 | **`paranoid`** | High-risk writes (checkout, auth) | Tightest `5s` window and requires a real user click or keypress |
 | **`off`** | Local tests | Turns all checks off |
@@ -143,7 +143,7 @@ Tested against a local web app serving a protected JSON API and `POST /api/trans
 
 Full 8-defense comparison, signal codes, and protocol details live in [`docs/architecture-and-threat-model.md`](docs/architecture-and-threat-model.md).
 
-> **Note:** ProxySnare stops replay, tampering, and `curl`, but does not replace a flood rate limiter or server-side authorization and cannot stop an attacker who controls the client OS and root CA to rewrite both HTML and `guard.js`—always enforce auth, business rules, and rate limits on your server.
+> **Note:** ProxySnare stops request replay, tampering, and raw HTTP clients (such as `curl`), but does not replace a flood rate limiter or server-side authorization and cannot stop an attacker who controls the client OS and root CA to rewrite both HTML and `guard.js`—always enforce auth, business rules, and rate limits on your server.
 
 </details>
 
