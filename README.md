@@ -154,7 +154,7 @@ Full 8-defense comparison, signal codes, and protocol details live in [`docs/arc
 
 </summary>
 
-Use ProxySnare standalone, or pair it with [VibeSlayer](https://github.com/HusX99/vibe-slayer) (encrypts shipped apps, models, and files at rest) and [VeilBreak](https://github.com/HusX99/veilbreak) (blocks headless and stealth browsers silently).
+Use ProxySnare standalone, or pair it with [VibeSlayer](https://github.com/HusX99/VibeSlayer) (encrypts shipped apps, models, and files at rest) and [VeilBreak](https://github.com/HusX99/veilbreak) (blocks headless and stealth browsers silently).
 
 </details>
 
