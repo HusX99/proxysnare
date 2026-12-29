@@ -1,7 +1,7 @@
 {
   "name": "proxysnare",
-  "version": "2.5.1",
-  "description": "Drop-in API shield for Node.js that blocks Burp, Caido, AI agents, and curl from pausing, editing, or replaying browser requests.",
+  "version": "2.5.2",
+  "description": "Drop-in API shield for Node.js that stops intercepting proxies, replay tools, and AI agents from pausing, editing, or replaying requests.",
   "main": "src/index.js",
   "types": "src/index.d.ts",
   "exports": {
@@ -66,22 +66,22 @@
     "coverage": "node -e \"const [M,m]=process.versions.node.split('.').map(Number);if(M<22||(M===22&&m<8)){console.error('npm run coverage requires Node.js >=22.8.0 (found '+process.version+')');process.exit(1)}\" && node --test --experimental-test-coverage --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=88 test/presets.test.js test/detector.test.js test/middleware.test.js test/browser-guard.test.js test/browser-guard-hardening.test.js test/browser-guard-dom.test.js test/middleware-store.test.js test/middleware-store-concurrency.test.js test/polymorphic.test.js test/rate-limit.test.js test/unified-and-cli.test.js test/fuzz-invariants.test.js test/ci-contracts.test.js",
     "demo": "node bin/proxysnare.js demo",
     "bench": "node benchmarks/run_unbiased_benchmark.js",
-    "build:release": "node scripts/build-release.js"
+    "build:release": "node packaging/build-release.js"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "keywords": [
     "security",
-    "burp-suite",
-    "caido",
-    "repeater",
-    "proxy-detection",
+    "appsec",
+    "api-security",
     "anti-replay",
+    "anti-tamper",
     "anti-reverse-engineering",
-    "ecdh",
-    "http-security",
-    "middleware"
+    "webcrypto",
+    "reverse-proxy",
+    "middleware",
+    "zero-dependency"
   ],
   "license": "Apache-2.0"
 }

@@ -1,9 +1,7 @@
 .git
 .github
 .coderabbit.yaml
-.gitleaks.toml
 .gitignore
-.nojekyll
 .DS_Store
 node_modules
 dist
@@ -13,10 +11,9 @@ test
 benchmarks
 docs
 assets
-site
-index.html
-packaging
-renovate.json
+skills
+packaging/*
+!packaging/build-release.js
 Dockerfile
 .dockerignore
 mcp

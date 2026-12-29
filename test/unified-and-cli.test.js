@@ -921,7 +921,7 @@ void snap; void pp; void ov; void ps; void mw; void countDuplicateSensitiveHeade
 
     // 5) Standalone zero-dependency proxysnare-cli.cjs built into temp PROXYSNARE_RELEASE_OUT_DIR works zero-install
     const expectedPkgVer = require("../package.json").version;
-    const buildScript = pathMod.resolve(__dirname, "../scripts/build-release.js");
+    const buildScript = pathMod.resolve(__dirname, "../packaging/build-release.js");
     const tmpRelOut = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "ps_rel_out_"));
     const isoDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "ps_iso_cli_"));
     try {

@@ -42,7 +42,7 @@ Container asset layout:
 Every release publishes `proxysnare-cli.cjs`, `proxysnare-guard.js`, `proxysnare-unified-guard.js`, `SRI.txt`, `proxysnare-<version>.tgz`, `proxysnare-sbom.cdx.json`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sigstore.json` (verify signatures and checksums in [Verifying Releases](#verifying-releases)):
 
 ```bash
-VER="2.5.1"
+VER="2.5.2"
 curl -fsSLO "https://github.com/HusX99/proxysnare/releases/download/v${VER}/proxysnare-cli.cjs"
 chmod +x "./proxysnare-cli.cjs"
 ./proxysnare-cli.cjs --help
@@ -102,7 +102,7 @@ cosign verify-blob \
 Verify SLSA build provenance for GitHub Release files or the GHCR OCI image:
 
 ```bash
-VER="2.5.1"
+VER="2.5.2"
 gh attestation verify "proxysnare-cli.cjs" --repo "HusX99/proxysnare"
 gh attestation verify "oci://ghcr.io/husx99/proxysnare:v${VER}" --repo "HusX99/proxysnare"
 ```

@@ -269,10 +269,13 @@ test("release.yml gates publish-oci on publish, orders dual-arch Trivy scans wit
 });
 
 test("Redundant CircleCI, nFPM, and Nix flake files are absent and release.yml keeps lean signed release channels", () => {
-  for (const removed of [".circleci/config.yml", "packaging/nfpm.yaml", "flake.nix"]) {
+  for (const removed of [".circleci/config.yml", "packaging/nfpm.yaml", "flake.nix", "SECURITY.md", "renovate.json", ".gitleaks.toml", "scripts"]) {
     assert.equal(fs.existsSync(path.join(ROOT, removed)), false, `${removed} must remain absent`);
   }
   assert.equal(fs.existsSync(path.join(ROOT, ".circleci")), false, ".circleci directory must remain absent");
+  for (const kept of [".github/SECURITY.md", ".github/renovate.json", ".github/gitleaks.toml", "packaging/build-release.js"]) {
+    assert.equal(fs.existsSync(path.join(ROOT, kept)), true, `${kept} must stay intact`);
+  }
 
   const rel = read(".github/workflows/release.yml");
   assert.doesNotMatch(rel, /\bnfpm\b/i, "release.yml must omit nFPM");
@@ -324,8 +327,8 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   assert.ok(read("CHANGELOG.md").includes(`## [${ver}] - `), "CHANGELOG.md missing version section");
   const escapedVer = ver.replace(/\./g, "\\.");
   const secVerRe = new RegExp(`\\(\`v${escapedVer}\`\\)`);
-  assert.match(read("SECURITY.md"), secVerRe, "SECURITY.md version drift");
-  assert.doesNotMatch(`(\`v${ver}0\`)`, secVerRe, "SECURITY.md version matcher must reject prefix-only matches");
+  assert.match(read(".github/SECURITY.md"), secVerRe, ".github/SECURITY.md version drift");
+  assert.doesNotMatch(`(\`v${ver}0\`)`, secVerRe, ".github/SECURITY.md version matcher must reject prefix-only matches");
   const pkgDoc = read("docs/PACKAGING.md");
   const pkgVerMatches = [...pkgDoc.matchAll(/^VER="([0-9]+\.[0-9]+\.[0-9]+)"$/gm)];
   assert.ok(pkgVerMatches.length >= 2, "docs/PACKAGING.md must pin VER in download and attestation snippets");
@@ -337,6 +340,11 @@ test("Manifests, Dockerfiles, badge, runtime fallbacks, and CHANGELOG stay in 10
   }
   assert.ok(read("mcp/Cargo.toml").includes(`version = "${ver}"`), "mcp/Cargo.toml version drift");
   assert.ok(read("mcp/Cargo.lock").includes(`version = "${ver}"`), "mcp/Cargo.lock version drift");
+  assert.ok(read("mcp/src/domain.rs").includes(`v${ver}`), "mcp/src/domain.rs version drift");
+  assert.ok(read("packaging/homebrew/proxysnare.rb").includes(`version "${ver}"`), "packaging/homebrew/proxysnare.rb version drift");
+  const scoopPkg = JSON.parse(read("packaging/scoop/proxysnare.json"));
+  assert.equal(scoopPkg.version, ver, "packaging/scoop/proxysnare.json version drift");
+  assert.ok(read("packaging/aur/PKGBUILD").includes(`pkgver=${ver}`), "packaging/aur/PKGBUILD version drift");
 });
 
 test("Agent Skills conform to agentskills.io, stay modular, match live CLI/MCP contracts, and README exposes one-command install", () => {
@@ -596,6 +604,11 @@ test("security.yml enforces Trivy HIGH,CRITICAL SARIF gate (ignore-unfixed) and 
     /(?:\$RUNNER_TEMP\/gitleaks|mktemp -d)/,
     "gitleaks must use $RUNNER_TEMP/gitleaks or mktemp -d"
   );
+  const glCalls = [...gitleaksJob.matchAll(/"\$GL"\s+(?:dir|git)\b[^\n]*/g)].map((m) => m[0]);
+  assert.equal(glCalls.length, 4, "security.yml gitleaks must run 1 dir + 3 git branches");
+  for (const call of glCalls) {
+    assert.ok(call.includes("--config .github/gitleaks.toml"), `gitleaks command missing --config .github/gitleaks.toml: ${call}`);
+  }
 
   const scJob = extractJob(sec, "node-supply-chain");
   assert.doesNotMatch(scJob, /\bnpm audit\b/, "0-dependency package should not run redundant temp-lockfile npm audit");

@@ -3,6 +3,13 @@
 All notable changes to **ProxySnare** are documented in this file.
 This project adheres to strict `MAJOR.MINOR.PATCH` Semantic Versioning and is licensed under the **Apache License 2.0**.
 
+## [2.5.2] - 2026-12-28
+
+### Changed
+- **CI Pipeline Speed Optimization:** Added fast non-LTO CI release profile (`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_RELEASE_LTO=off`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) for `rust-mcp` CI checks and explicit `timeout-minutes` across CI/Security workflows.
+- **Repository Root Cleanup:** Consolidated GitHub/tooling metadata (`SECURITY.md`, `renovate.json`, `.gitleaks.toml`) into `.github/`, moved `scripts/build-release.js` into `packaging/build-release.js`, removed unused badge assets (`assets/badges/{defense,protocol}.svg`), synced `packaging/{homebrew,scoop,aur}` templates, and pruned obsolete `.dockerignore` entries.
+- **Modular Agent Skills & Metadata Alignment:** Shipped 3 self-contained `agentskills.io` skills (`proxysnare`, `proxysnare-protect`, `proxysnare-mcp-triage`), aligned `package.json` description/keywords with general intercepting-proxy and replay defense, and updated sibling links to `HusX99/VibeSlayer`.
+
 ## [2.5.1] - 2026-12-27
 
 ### Fixed

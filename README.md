@@ -186,7 +186,7 @@ npx skills add "HusX99/proxysnare"
 - [Beginner's Guide](docs/getting-started-beginners.md) — Interactive demo, CLI reference, Express middleware, and production rollout checklist
 - [Architecture & Threat Model](docs/architecture-and-threat-model.md) — Handshake & signing protocol, scoring signals, unified VeilBreak shield, full benchmarks, and limits
 - [Packaging & Distribution](docs/PACKAGING.md) — Docker, Homebrew, Scoop, AUR, release signature verification, and optional MCP server
-- [Security Policy](https://github.com/HusX99/proxysnare/blob/main/SECURITY.md) — Architecture boundaries, known limits, and vulnerability reporting
+- [Security Policy](https://github.com/HusX99/proxysnare/blob/main/.github/SECURITY.md) — Architecture boundaries, known limits, and vulnerability reporting
 - [Benchmark Data](benchmarks/results.json) — Raw 8-defense local HTTP benchmark results
 
 </details>

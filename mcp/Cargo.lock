@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "proxysnare-mcp"
-version = "2.5.1"
+version = "2.5.2"
 dependencies = [
  "libc",
  "serde",

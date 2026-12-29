@@ -32,7 +32,7 @@ reviews:
       instructions: "Verify packaging manifests (AUR PKGBUILD, Homebrew formula, Scoop manifest, Dockerfile.oci) stay aligned with release.yml and package.json, enforce non-root USER node and OCI labels in Dockerfile.oci, keep all guard bundles + SRI.txt intact, and never leak into npm pack."
     - path: "Dockerfile"
       instructions: "Verify multi-stage node:22-alpine standalone build (--standalone-only), non-root USER node, executable /usr/local/bin/proxysnare, LICENSE + OCI labels, minimal build context via .dockerignore, and zero CRITICAL CVEs."
-    - path: "renovate.json"
+    - path: ".github/renovate.json"
       instructions: "Verify valid Renovate JSON schema, osvVulnerabilityAlerts enabled, Monday UTC schedule, grouped rules for npm, GitHub Actions, and Docker node base images, and Dockerfile.oci tracking."
   tools:
     actionlint:

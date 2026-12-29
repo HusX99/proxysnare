@@ -1,5 +1,5 @@
 //! Pure-Rust ProxySnare domain engine (zero async, `#![forbid(unsafe_code)]`,
-//! 100% parity with ProxySnare v2.5.1 `presets.js`, `rate-limit.js`,
+//! 100% parity with ProxySnare v2.5.2 `presets.js`, `rate-limit.js`,
 //! `polymorphic.js`, and `detector.js`).
 
 #![forbid(unsafe_code)]

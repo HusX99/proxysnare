@@ -7,14 +7,14 @@ WORKDIR /build
 COPY package.json LICENSE README.md ./
 COPY src/ ./src/
 COPY bin/ ./bin/
-COPY scripts/ ./scripts/
+COPY packaging/build-release.js ./packaging/build-release.js
 
-RUN node scripts/build-release.js --standalone-only \
+RUN node packaging/build-release.js --standalone-only \
     && (cd dist && sha256sum -c SHA256SUMS.txt)
 
 FROM node:22-alpine
 
-ARG VERSION=2.5.1
+ARG VERSION=2.5.2
 ARG REVISION=unknown
 
 LABEL org.opencontainers.image.title="ProxySnare" \
